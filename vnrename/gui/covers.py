@@ -25,7 +25,7 @@ def is_sensitive(image: dict | None) -> bool:
 
 
 class CoverLoader(QObject):
-    """Downloads each picture once. ``loaded`` is emitted on the main thread."""
+    """Downloads each picture once. ``loaded`` also tells about failed ones."""
 
     loaded = pyqtSignal(str)
     _downloaded = pyqtSignal(str, bytes)
@@ -35,6 +35,7 @@ class CoverLoader(QObject):
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="covers")
         self._pictures: dict[str, QPixmap] = {}
         self._requested: set[str] = set()
+        self._failed: set[str] = set()
         self._downloaded.connect(self._store)
 
     def get(self, url: str) -> QPixmap | None:
@@ -43,6 +44,9 @@ class CoverLoader(QObject):
             self._requested.add(url)
             self._pool.submit(self._download, url)
         return self._pictures.get(url)
+
+    def failed(self, url: str) -> bool:
+        return url in self._failed
 
     def _download(self, url: str) -> None:
         data = b""
@@ -63,7 +67,9 @@ class CoverLoader(QObject):
         image = QImage.fromData(data)
         if not image.isNull():
             self._pictures[url] = QPixmap.fromImage(image)
-            self.loaded.emit(url)
+        else:
+            self._failed.add(url)
+        self.loaded.emit(url)
 
     def close(self) -> None:
         self._pool.shutdown(wait=False, cancel_futures=True)
@@ -108,7 +114,7 @@ class Cover(QWidget):
         picture = self._loader.get(self._url) if self._url else None
         if picture is None:
             painter.setPen(QColor(theme().dim))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "…" if self._url else "No\ncover")
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "…" if self._url and not self._loader.failed(self._url) else "No\ncover")
             return
         if self._hidden() and self._mode == COVER:
             painter.setPen(QColor(theme().text))

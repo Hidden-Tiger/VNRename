@@ -176,6 +176,16 @@ class OldBugTests(GuiCase):
         self.assertFalse(covers.is_sensitive({"sexual": 0.2, "violence": 0}))
         self.assertFalse(covers.is_sensitive(None))
 
+    def test_a_cover_that_fails_does_not_stay_loading(self):
+        window, url = self.open(), "https://t.vndb.org/x.jpg"
+        with mock.patch.object(covers.requests, "get", side_effect=OSError("offline")):
+            window.covers.get(url)
+            self.wait(lambda: window.covers.failed(url))
+        with mock.patch.object(covers.requests, "get") as get:
+            window.covers.get("https://example.com/x.jpg")   # only VNDB's own pictures are fetched
+            self.wait(lambda: window.covers.failed("https://example.com/x.jpg"))
+            get.assert_not_called()
+
     def test_original_title_comes_from_the_original_language(self):
         window = self.open("Saya no Uta")
         self.wait_for_name()

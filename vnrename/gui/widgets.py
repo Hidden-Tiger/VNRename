@@ -138,7 +138,9 @@ def status_icon(status: str) -> QIcon:
         painter.setPen(QPen(QColor(t.dim), 1.4))
         painter.drawEllipse(2, 2, 12, 12)
     painter.end()
-    return QIcon(picture)
+    icon = QIcon(picture)
+    icon.addPixmap(picture, QIcon.Mode.Selected)         # otherwise Qt tints it on the chosen row
+    return icon
 
 
 # ----------------------------------------------------------------- results
