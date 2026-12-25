@@ -18,14 +18,14 @@ from PyQt6.QtWidgets import (
 )
 
 from ..naming import (
-    FANDISC_KNOWN, FANDISC_PRESENT, OST, UNKNOWN_DATE, NameParts, ParsedFolder, is_date, parse_folder, split_list,
+    FANDISC, OST, UNKNOWN_DATE, NameParts, ParsedFolder, is_date, parse_folder, split_list,
 )
 from ..renamer import (
     History, PlannedRename, folder_problem, folder_warning, list_folders, long_path_warning, plan_problem,
 )
 from ..ui_text import clean, count
 from ..vndb import Candidate, SearchResult, VndbClient, VndbError, parts_from, score, suggest_parts
-from .covers import Cover, CoverLoader
+from .covers import Cover, CoverLoader, cover_url, is_withheld
 from .dialogs import DetailsDialog, HistoryDialog, Options, OptionsDialog, ReviewDialog
 from .style import theme
 from .widgets import (
@@ -36,11 +36,11 @@ from .widgets import (
 EXTRA_FIELDS = ("image.url,image.thumbnail,image.sexual,image.violence,rating,"
                 "relations.relation,relations.relation_official,relations.title")
 MAX_RESULTS = 15
+COVERS_AHEAD = 7                     # about as many as are visible at once
 CONFIDENT, CLEAR_LEAD = 0.85, 0.05   # when the first result is picked automatically
 
 QUICK_FLAGS = (("18+", "18+", "Adult content"), (OST, f"{OST} OST", "The soundtrack is included"),
-               (FANDISC_PRESENT, f"{FANDISC_PRESENT} Fandisc", "The fandisc is included"),
-               (FANDISC_KNOWN, f"{FANDISC_KNOWN} Fandisc missing", "There is a fandisc, but it is not in the folder"))
+               (FANDISC, f"{FANDISC} Fandisc", "The fandisc is included"))
 
 
 @dataclass
@@ -490,6 +490,7 @@ class MainWindow(QMainWindow):
 
     def _clear_result(self) -> None:
         self.result = None
+        self.covers.forget_waiting()
         self.result_list.blockSignals(True)
         self.result_list.clear()
         self.result_list.blockSignals(False)
@@ -516,7 +517,14 @@ class MainWindow(QMainWindow):
         # Look up the next folder in the meantime, so that it opens at once.
         following = self._next_item(self.folder_list.currentItem())
         if following:
-            self.client.submit_find(self.folders[following.data(Qt.ItemDataRole.UserRole)].parsed)
+            ahead = self.client.submit_find(self.folders[following.data(Qt.ItemDataRole.UserRole)].parsed)
+            self._when_done(ahead, self._load_covers_ahead)
+
+    def _load_covers_ahead(self, result: SearchResult | None, _error: str) -> None:
+        for candidate in (result.candidates if result else [])[:COVERS_AHEAD]:
+            image = candidate.vn.get("image")
+            if not is_withheld(image, self.options.cover_mode):
+                self.covers.load_ahead(cover_url(image))
 
     def search(self) -> None:
         """Search for what the user typed."""
@@ -652,8 +660,7 @@ class MainWindow(QMainWindow):
             return
         flags = [f for f in self.parts.flags if f != flag]
         if on:
-            fandisc = (FANDISC_PRESENT, FANDISC_KNOWN)   # these two exclude each other
-            flags = [f for f in flags if not (flag in fandisc and f in fandisc)] + [flag]
+            flags.append(flag)
         self.parts = replace(self.parts, flags=tuple(flags))
         self._fill_fields()
         self._update_preview()

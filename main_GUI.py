@@ -6,11 +6,14 @@ modules the terminal version (main_CLI.py) uses.
 
 import sys
 import traceback
+from pathlib import Path
 
 try:
+    from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication, QMessageBox
 
     from vnrename.gui.style import AppStyle, apply_theme
+    from vnrename.gui import window as window_module
     from vnrename.gui.window import MainWindow
 except ModuleNotFoundError as missing:
     if missing.name not in ("requests", "PyQt6"):
@@ -31,6 +34,7 @@ def report_crash(kind, error, trace) -> None:
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("VNRename")
+    app.setWindowIcon(QIcon(str(Path(window_module.__file__).with_name("icon.ico"))))
     app.setStyle(AppStyle())
     apply_theme(app)
     sys.excepthook = report_crash

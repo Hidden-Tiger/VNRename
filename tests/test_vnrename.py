@@ -21,7 +21,7 @@ from vnrename.renamer import History, PlannedRename, RenameError
 
 def tree(base):
     """Every path below base with its content, to prove nothing got lost."""
-    return {str(p.relative_to(base)): p.read_text() if p.is_file() else None for p in Path(base).rglob("*")}
+    return {str(p.relative_to(base)): p.read_text(encoding="utf-8") if p.is_file() else None for p in Path(base).rglob("*")}
 
 
 class TempCase(unittest.TestCase):
@@ -35,7 +35,7 @@ class TempCase(unittest.TestCase):
     def folder(self, name, *files):
         (self.base / name).mkdir()
         for file in files or ("game.dat",):
-            (self.base / name / file).write_text(f"{name}/{file}")
+            (self.base / name / file).write_text(f"{name}/{file}", encoding="utf-8")
 
     def item(self, old, new):
         return PlannedRename(str(self.base), old, new)
@@ -96,10 +96,21 @@ class FlagTests(TempCase):
         for name in ("Game + OST", "game_ost", "OST1", "Original Soundtrack"):
             self.assertTrue(naming.detect_ost("/nowhere", name), name)
 
-    def test_found_fandisc_replaces_the_mentioned_one(self):
-        self.folder("X fandisc", "Fan Disc.iso")
-        flags = naming.merge_flags(["18+", "☆"], str(self.base / "X fandisc"), "X fandisc")
-        self.assertEqual(flags, ["18+", "★"])
+    def flags(self, name, *files):
+        self.folder(name, *files)
+        return naming.merge_flags(parse_folder(name), str(self.base / name))
+
+    def test_fandisc(self):
+        self.assertEqual(self.flags("A {18+}", "Fan Disc.iso"), ["18+", "★"])
+        self.assertEqual(self.flags("B + Fandisc"), ["★"])
+        self.assertEqual(self.flags("C Fandisc"), [])        # this one is the fandisc
+        self.assertEqual(self.flags("D {★}", "fandisc.iso"), ["★"])
+
+    def test_retired_flag_is_left_out_visibly(self):
+        p = parse_folder("[Key][040428][L5] Clannad {18+, ☆}")
+        self.assertEqual((p.flags, p.leftovers), (["18+"], ["☆"]))
+        self.assertEqual(parse_folder("[Key] [040428] [L5] Clannad ☆").flags, [])
+        self.assertEqual(parse_folder("Lucky☆Star").title, "Lucky☆Star")
 
 
 class NameTests(unittest.TestCase):

@@ -184,7 +184,7 @@ def parts_from(vn: dict, release: dict | None, folder_producer: str = "") -> Nam
 def suggest_parts(parsed: ParsedFolder, base: str, vn: dict, release: dict | None) -> NameParts:
     """The suggested new name: VNDB's facts plus the folder's own flags and tags."""
     path = os.path.join(base, parsed.name)
-    flags = merge_flags(parsed.flags, path, parsed.name, (release or {}).get("title") or "")
+    flags = merge_flags(parsed, path, (release or {}).get("title") or "")
     parts = replace(parts_from(vn, release, parsed.producer), flags=tuple(flags), tags=tuple(parsed.tags))
     return parts.without_repeated_tags()
 

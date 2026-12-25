@@ -1,0 +1,2 @@
+# Only for building VNRename.exe, in addition to requirements.txt
+pyinstaller==6.22.3

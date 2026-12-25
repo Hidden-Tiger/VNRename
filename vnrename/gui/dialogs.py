@@ -141,7 +141,7 @@ class ReviewDialog(QDialog):
         column.addWidget(self.note)
 
         self.table = QTableWidget(len(plan), 3)
-        self.table.setHorizontalHeaderLabels(["Now", "After", "Result"])
+        self.table.setHorizontalHeaderLabels(["Old name", "New name", "Result"])
         self.table.verticalHeader().hide()
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)

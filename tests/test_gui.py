@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PyQt6.QtCore import QSettings, Qt
+    from PyQt6.QtGui import QImage
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
 except ImportError as error:
@@ -178,12 +180,13 @@ class OldBugTests(GuiCase):
 
     def test_a_cover_that_fails_does_not_stay_loading(self):
         window, url = self.open(), "https://t.vndb.org/x.jpg"
-        with mock.patch.object(covers.requests, "get", side_effect=OSError("offline")):
+        with mock.patch.object(covers.requests.Session, "get", side_effect=OSError("offline")):
             window.covers.get(url)
             self.wait(lambda: window.covers.failed(url))
-        with mock.patch.object(covers.requests, "get") as get:
-            window.covers.get("https://example.com/x.jpg")   # only VNDB's own pictures are fetched
-            self.wait(lambda: window.covers.failed("https://example.com/x.jpg"))
+        with mock.patch.object(covers.requests.Session, "get") as get:
+            for other in ("https://example.com/x.jpg", "https://evilvndb.org/x.jpg", "http://t.vndb.org/x.jpg"):
+                window.covers.get(other)                 # only VNDB's own pictures are fetched
+                self.wait(lambda: window.covers.failed(other))
             get.assert_not_called()
 
     def test_original_title_comes_from_the_original_language(self):
@@ -193,16 +196,94 @@ class OldBugTests(GuiCase):
         self.assertEqual(self.wait_for_name(), "[Nitroplus][031226][L2] 沙耶の唄")
 
 
+class CoverTests(GuiCase):
+    """The loader, with downloads that finish only when a test allows it."""
+
+    def setUp(self):
+        super().setUp()
+        self.started, self.gate = [], threading.Event()
+        self.addCleanup(self.gate.set)
+
+        def download(loader, url):
+            self.started.append(url)
+            self.gate.wait(5)
+            image = QImage(100, 140, QImage.Format.Format_RGB32)
+            image.fill(0x336699)
+            return image
+        for patch in (mock.patch.object(covers.CoverLoader, "_download", download),
+                      mock.patch.object(covers, "WORKERS", 1)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.loader = covers.CoverLoader()
+        self.addCleanup(self.loader.close)
+
+    def test_visible_covers_go_first(self):
+        self.loader.load_ahead("first")
+        self.wait(lambda: self.started)                  # the only worker is busy now
+        for url in ("ahead1", "ahead2", "ahead3"):
+            self.loader.load_ahead(url)
+        self.loader.get("visible")
+        self.loader.get("ahead3")                        # became visible in the meantime
+        self.gate.set()
+        self.wait(lambda: len(self.loader._pictures) == 5)
+        self.assertEqual(self.started, ["first", "ahead3", "visible", "ahead1", "ahead2"])
+
+    def test_outdated_requests_are_dropped_and_can_return(self):
+        self.loader.get("first")
+        self.wait(lambda: self.started)
+        self.loader.get("gone")
+        self.loader.load_ahead("next")
+        self.loader.forget_waiting()
+        self.gate.set()
+        self.wait(lambda: len(self.loader._pictures) == 2)
+        self.assertEqual(self.started, ["first", "next"])
+        self.loader.get("gone")
+        self.wait(lambda: self.loader.get("gone") is not None)
+
+    def test_memory_is_limited(self):
+        self.gate.set()
+        with mock.patch.object(covers, "MAX_MEMORY", 3 * 100 * 140 * 4):
+            for number in range(8):
+                self.loader.get(str(number))
+                self.wait(lambda: self.loader.get(str(number)) is not None)
+        self.assertEqual(list(self.loader._pictures), ["5", "6", "7"])
+
+    def test_completely_hidden_covers_are_not_downloaded(self):
+        self.gate.set()
+        cover = covers.Cover(self.loader, 60, 80, covers.COVER)
+        cover.show_image({"url": "adult", "sexual": 2, "violence": 0})
+        cover.grab()
+        self.assertEqual(self.started, [])
+        cover.set_mode(covers.BLUR)
+        cover.grab()
+        self.wait(lambda: self.loader.get("adult") is not None)
+
+    def test_large_cover_starts_with_the_small_one(self):
+        self.gate.set()
+        image = {"url": "large", "thumbnail": "small", "sexual": 0, "violence": 0}
+        self.loader.get("small")
+        self.wait(lambda: self.loader.get("small") is not None)
+        self.gate.clear()
+        cover = covers.Cover(self.loader, 220, 310)
+        cover.show_image(image, large=True)
+        cover.grab()
+        self.assertEqual(cover._ready[0][0], "small")
+        self.gate.set()
+        self.wait(lambda: self.loader.get("large") is not None)
+        cover.grab()
+        self.assertEqual(cover._ready[0][0], "large")
+
+
 class EditingTests(GuiCase):
     def test_fields_flags_and_release(self):
         window = self.open("CLANNAD {18+}")
         self.wait_for_name()
         window.release_box.setCurrentIndex(1)
-        for flag in ("★", "☆"):                          # choosing one releases the other
+        for flag in ("♫", "★", "♫"):                     # the second click takes it off again
             window.flag_buttons[flag].click()
         window.tags_edit.clear()
         QTest.keyClicks(window.tags_edit, "Drama, Romance")
-        self.assertEqual(self.wait_for_name(), "[Key][080229][L5] Clannad {18+, ☆} (Drama, Romance)")
+        self.assertEqual(self.wait_for_name(), "[Key][080229][L5] Clannad {18+, ★} (Drama, Romance)")
         window.date_edit.selectAll()
         QTest.keyClicks(window.date_edit, "040231")
         self.assertIn("six digits", window.problem.text())

@@ -15,9 +15,11 @@ from datetime import datetime
 UNKNOWN_PRODUCER = "Unknown Producer"
 UNKNOWN_DATE = "Unknown"
 
-FANDISC_PRESENT = "★"  # fandisc files were found inside the folder
-FANDISC_KNOWN = "☆"    # a fandisc is mentioned, but no files were found
-OST = "♫"
+FANDISC = "★"  # a fandisc is included in the folder
+OST = "♫"      # the soundtrack is included in the folder
+# Versions before 2.1 used this for "there is a fandisc, but it is not here".
+# That says something about the collection, not the folder, and went out of date.
+RETIRED_FLAG = "☆"
 
 # Most file systems stop at 255 bytes or 255 characters. Counting UTF-8 bytes
 # is the stricter of the two, so a name that fits here fits everywhere.
@@ -160,6 +162,9 @@ def parse_folder(name: str, layout: NameLayout = DEFAULT_LAYOUT) -> ParsedFolder
     if old_gui and (symbols := _OLD_GUI_FLAGS.search(title)):
         parsed.flags += [s for s in re.findall("[★☆♫]", symbols[0]) if s not in parsed.flags]
         title = title[: symbols.start()]
+    if RETIRED_FLAG in parsed.flags:
+        parsed.flags.remove(RETIRED_FLAG)
+        parsed.leftovers.append(RETIRED_FLAG)
     if "+" in title and not ours:
         head, _, tail = title.partition("+")           # "Title + Soundtrack"
         if head.strip():
@@ -200,23 +205,22 @@ def detect_ost(path: str, folder_name: str, release_title: str = "") -> bool:
     return any(_OST.search(text) for text in (folder_name, release_title, *_file_names(path)))
 
 
-def detect_fandisc(path: str, folder_name: str, release_title: str = "") -> str:
-    """Return ★ or ☆ (see the constants above), or "" if nothing hints at one."""
-    if not (_FANDISC.search(folder_name) or _FANDISC.search(release_title)):
-        return ""
-    in_files = any(_FANDISC.search(name) for name in _file_names(path))
-    return FANDISC_PRESENT if in_files else FANDISC_KNOWN
+def detect_fandisc(path: str, leftovers: list[str]) -> bool:
+    """True if a fandisc is part of the folder.
+
+    Evidence is a file or subfolder with that name, or an addition to the title
+    such as "Title + Fandisc". The title itself doesn't count: a folder called
+    "Title Fandisc" is the fandisc.
+    """
+    return any(_FANDISC.search(text) for text in (*leftovers, *_file_names(path)))
 
 
-def merge_flags(existing: list[str], path: str, folder_name: str, release_title: str = "") -> list[str]:
+def merge_flags(parsed: ParsedFolder, path: str, release_title: str = "") -> list[str]:
     """Keep the folder's own flags and add the ones detected automatically."""
-    flags = list(existing)
-    fandisc = detect_fandisc(path, folder_name, release_title)
-    if fandisc == FANDISC_PRESENT and FANDISC_KNOWN in flags:
-        flags.remove(FANDISC_KNOWN)
-    if fandisc and FANDISC_PRESENT not in flags and fandisc not in flags:
-        flags.append(fandisc)
-    if OST not in flags and detect_ost(path, folder_name, release_title):
+    flags = list(parsed.flags)
+    if FANDISC not in flags and detect_fandisc(path, parsed.leftovers):
+        flags.append(FANDISC)
+    if OST not in flags and detect_ost(path, parsed.name, release_title):
         flags.append(OST)
     return flags
 

@@ -42,13 +42,36 @@ python3 -m venv .venv
 ```
 
 The last two lines start the graphical and the terminal version; use either.
-There is no build step. If you only want the terminal version, install the much
+Nothing needs to be built to run it this way. If you only want the terminal version, install the much
 smaller `requirements-cli.txt` instead.
 
 On Windows, use Windows Terminal for the best look of the terminal version. For
 Japanese titles, the terminal font must contain Japanese characters. On Linux,
 the graphical version may need system packages; on Ubuntu:
 `sudo apt install libegl1 libxkbcommon0 libxcb-cursor0`.
+
+### Build the .exe
+
+`VNRename.exe` is the graphical version in a single file. It runs on 64-bit
+Windows 10 and 11 without Python. To build it on Windows, in the project folder:
+
+```powershell
+py -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt -r requirements-build.txt
+.venv\Scripts\python -m PyInstaller --noconfirm packaging\VNRename.spec
+```
+
+The result is `dist\VNRename.exe`, about 24 MB. PyInstaller builds for the
+system it runs on, so this has to be done on Windows. The version number comes
+from `vnrename\__init__.py`.
+
+The file is not signed. Windows SmartScreen may therefore say it protected your
+PC: *More info*, then *Run anyway*. The file unpacks itself to a temporary folder
+at each start, so it needs a moment longer than the script.
+
+PyQt6 is licensed under the GPL (version 3) unless you buy a commercial licence.
+If you give the .exe to others, the GPL's terms apply to it, including access to
+the source code.
 
 ## Using the graphical version
 
@@ -114,7 +137,7 @@ At the end you see the whole plan. **Only typing `yes` there renames anything.**
 | `[L1]` to `[L5]` | Length, from very short to very long. Omitted if unknown. |
 | `{18+}` | Your own flags. Flags already in the name are kept. |
 | `{♫}` | A soundtrack was found in the folder name, release title or file names |
-| `{★}` / `{☆}` | The name or release mentions a fandisc, and matching files were / were not found |
+| `{★}` | A fandisc was found in the file names, or the old name said `+ Fandisc` |
 | `(Romance)` | Your own tags. Kept if the folder already follows this format. |
 
 The release date is that of the first official, complete release in the original
@@ -148,6 +171,8 @@ folder. Deleting the history removes the ability to undo.
 - The plan is kept in memory. Closing the program before the final confirmation
   discards your choices.
 - Undo leaves an added `VN Shortcut.url` in the folder.
+- The old flag `☆` (a fandisc exists, but is not included) is no longer used. It
+  is left out when a folder gets a new name.
 - Folders named by the graphical version before 2.0, such as
   `[Key] [040428] [L5] Clannad ♫`, are offered for renaming to the current
   format. Their flags and tags are kept.
@@ -171,7 +196,8 @@ folder. Deleting the history removes the ability to undo.
 | `vnrename/ui_text.py` | Wording shared by both versions |
 | `vnrename/gui/window.py` | The main window and its four steps |
 | `vnrename/gui/dialogs.py` | Review, history, options and details |
-| `vnrename/gui/widgets.py`, `covers.py`, `style.py` | Building blocks, cover pictures, light and dark colours |
+| `vnrename/gui/widgets.py`, `covers.py`, `style.py` | Building blocks, loading and showing covers, light and dark colours |
+| `packaging/` | The recipe for `VNRename.exe`, and the script that draws its icon |
 | `tests/` | Tests, with a local stand-in for VNDB |
 
 Run the tests with `python -m unittest`. They use temporary folders only and
