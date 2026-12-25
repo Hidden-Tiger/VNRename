@@ -30,7 +30,7 @@ VOICED = {1: "not voiced", 2: "only adult scenes voiced", 3: "partly voiced", 4:
 RELATIONS = {"char": "Shares characters", "fan": "Fandisc", "orig": "Original game", "preq": "Prequel",
              "seq": "Sequel", "ser": "Same series", "set": "Same setting", "side": "Side story",
              "par": "Parent story", "alt": "Alternative version"}
-STATUS = {1: "In development", 2: "Cancelled"}
+STATUS = {1: "In development", 2: "Canceled"}
 
 # VNDB has thousands of tags, most of them very specific. These say what kind of
 # story it is, so they come first and are the ones suggested for a folder name.

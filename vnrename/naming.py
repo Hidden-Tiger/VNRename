@@ -34,7 +34,7 @@ _OLD_GUI_FLAGS = re.compile(r"(?:\s+[★☆♫],?)+$")
 # Bracketed text that describes an edition or a store code, never a producer.
 _NOT_A_PRODUCER = re.compile(
     r"^(?:\d+\+?|r-?18|v\d[\d.]*|(?:rj|vj|bj)\d+|en|eng|english|jp|jpn|japanese|"
-    r"cn|chinese|uncensored|censored|decensored|unknown|unknown producer)$",
+    r"cn|chinese|uncensored|censored|decensored|all[ -]?ages?|全年齢版?|unknown|unknown producer)$",
     re.IGNORECASE,
 )
 
@@ -54,10 +54,14 @@ _FANDISC = re.compile(r"fan[ _-]?dis[ck]|ファンディスク", re.IGNORECASE)
 # mean. Only notes count, never the title: "English" may be part of that.
 _NOTES = {
     ADULT: re.compile(r"(?<!\d)18\s*\+|(?<![a-z])r-?18(?!\d)|18禁", re.IGNORECASE),
+    UNCENSORED: re.compile(r"(?<![a-z])(?:uncensored|decensored|uncen)(?![a-z])|無修正", re.IGNORECASE),
     ENGLISH: re.compile(r"(?<![a-z])(?:en|eng|english)(?![a-z])", re.IGNORECASE),
     MACHINE: re.compile(r"(?<![a-z])mtl(?![a-z])|machine[ -]?translat(?:ed|ion)", re.IGNORECASE),
-    UNCENSORED: re.compile(r"(?<![a-z])(?:uncensored|decensored|uncen)(?![a-z])|無修正", re.IGNORECASE),
 }
+_ALL_AGES = re.compile(r"(?<![a-z])all[ -]?ages?(?![a-z])|全年齢", re.IGNORECASE)
+# A file such as "R18 patch.exe" or "adult_patch.zip" next to an all-ages game.
+_ADULT_WORD = re.compile(_NOTES[ADULT].pattern + r"|(?<![a-z])adult(?![a-z])", re.IGNORECASE)
+_PATCH_WORD = re.compile(r"patch|パッチ|(?<![a-z])dlc(?![a-z])", re.IGNORECASE)
 # Words that add nothing once the flag itself is in the name.
 _FILLER = re.compile(r"(?<![a-z])(?:fan|patch|patched|translation|translated|version|ver|edition|included|with|and)"
                      r"(?![a-z])", re.IGNORECASE)
@@ -256,11 +260,27 @@ def detect_fandisc(path: str, leftovers: list[str]) -> bool:
     return any(_FANDISC.search(text) for text in (*leftovers, *_file_names(path)))
 
 
-def merge_flags(parsed: ParsedFolder, path: str, release_title: str = "") -> list[str]:
-    """Keep the folder's own flags and add the ones detected automatically."""
+def adult_evidence(parsed: ParsedFolder, path: str) -> bool | None:
+    """What the folder itself says about 18+ content. None if it says nothing."""
+    if ADULT in parsed.flags or any(_NOTES[ADULT].search(text) for text in parsed.leftovers):
+        return True
+    if any(_ADULT_WORD.search(name) and _PATCH_WORD.search(name) for name in _file_names(path)):
+        return True
+    return False if any(_ALL_AGES.search(text) for text in parsed.leftovers) else None
+
+
+def merge_flags(parsed: ParsedFolder, path: str, release_title: str = "", adult_release: bool = False) -> list[str]:
+    """Keep the folder's own flags and add the ones detected automatically.
+
+    ``adult_release`` says that VNDB rates the chosen release 18+. The folder
+    itself is the better witness, so this only counts if the folder is silent.
+    """
     flags = list(parsed.flags)
+    evidence = adult_evidence(parsed, path)
+    adult = adult_release if evidence is None else evidence
     for flag, pattern in _NOTES.items():
-        if flag not in flags and any(pattern.search(text) for text in parsed.leftovers):
+        found = adult if flag == ADULT else any(pattern.search(text) for text in parsed.leftovers)
+        if found and flag not in flags:
             flags.append(flag)
     if FANDISC not in flags and detect_fandisc(path, parsed.leftovers):
         flags.append(FANDISC)
@@ -336,7 +356,7 @@ class NameParts:
         return segments
 
     def segments(self, layout: NameLayout = DEFAULT_LAYOUT) -> list[tuple[str, str]]:
-        """(kind, text) pairs, so the interface can colour each part."""
+        """(kind, text) pairs, so the interface can color each part."""
         title = sanitize(self.title) or "Unknown Title"
         segments = self._segments(title, layout)
         # Windows silently strips trailing dots, so they must not end the name.

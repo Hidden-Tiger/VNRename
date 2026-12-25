@@ -26,14 +26,14 @@ from ..renamer import (
     History, PlannedRename, folder_problem, folder_warning, list_folders, long_path_warning, plan_problem,
 )
 from ..ui_text import clean, count
-from ..vndb import Candidate, SearchResult, VndbClient, VndbError, parts_from, score, suggest_parts
+from ..vndb import Candidate, SearchResult, VndbClient, VndbError, adult_hint, follow_release, score, suggest_parts
 from .covers import Cover, CoverLoader, cover_url, is_withheld
 from .details import DetailsDialog
 from .dialogs import TEXT_SIZES, HistoryDialog, Options, OptionsDialog, ReviewDialog
 from .style import apply_theme, scaled, set_look, theme
 from .widgets import (
     COVER_SIZES, FORMATTED, PLANNED, SKIPPED, STATUS_TEXT, TODO, ChoiceBox, ElidedLabel, Notice,
-    ResultTile, StepHeading, button, coloured_name, flow, label, status_icon,
+    ResultTile, StepHeading, button, colored_name, flow, label, status_icon,
 )
 
 EXTRA_FIELDS = ("image.url,image.thumbnail,image.sexual,image.violence,rating")
@@ -43,9 +43,10 @@ CONFIDENT, CLEAR_LEAD = 0.85, 0.05   # when the first result is picked automatic
 
 MAX_GENRES = 6                       # suggested as tags
 
-QUICK_FLAGS = ((ADULT, ADULT, "Adult content"), (ENGLISH, ENGLISH, "Playable in English, officially or with a patch"),
-               (MACHINE, MACHINE, "The translation is machine-made"),
+QUICK_FLAGS = ((ADULT, ADULT, "Adult content. Set automatically if VNDB rates the chosen release 18+."),
                (UNCENSORED, UNCENSORED, "Without mosaics"),
+               (ENGLISH, ENGLISH, "Playable in English, officially or with a patch"),
+               (MACHINE, MACHINE, "The translation is machine-made"),
                (IMAGE, IMAGE, "Disc images or an installer, not ready to play"),
                (OST, f"{OST} OST", "The soundtrack is included"),
                (FANDISC, f"{FANDISC} Fandisc", "The fandisc is included"))
@@ -169,7 +170,7 @@ class MainWindow(QMainWindow):
         row.addSpacing(12)
         row.addWidget(button("History and undo", self.show_history))
         self.view_button = QPushButton("View")
-        self.view_button.setToolTip("Text size, cover size and colours")
+        self.view_button.setToolTip("Text size, cover size and colors")
         self.view_button.setMenu(self._build_view_menu())
         row.addWidget(self.view_button)
         row.addWidget(button("Options", self.show_options))
@@ -179,10 +180,10 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         self.view_actions = {}
         for title, name, choices in (
-            ("Text size", "text_size", [(n, "Normal" if n == 100 else f"{n} %") for n in TEXT_SIZES]),
+            ("Text size", "text_size", [(n, "Normal" if n == 100 else f"{n}%") for n in TEXT_SIZES]),
             ("Cover size", "cover_size", [("small", "Small"), ("medium", "Normal"), ("large", "Large"),
                                           ("huge", "Very large")]),
-            ("Colours", "colours", [("system", "Same as system"), ("light", "Light"), ("dark", "Dark")]),
+            ("Colors", "colors", [("system", "Same as system"), ("light", "Light"), ("dark", "Dark")]),
         ):
             part, group = menu.addMenu(title), QActionGroup(self)
             for value, text in choices:
@@ -281,7 +282,7 @@ class MainWindow(QMainWindow):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.title_edit, self.producer_edit, self.date_edit = QLineEdit(), QLineEdit(), QLineEdit()
         self.flags_edit = QLineEdit(placeholderText="Separate with commas")
-        self.tags_edit = QLineEdit(placeholderText="For example Romance, Drama")
+        self.tags_edit = QLineEdit(toolTip="Tags go in parentheses, for example (Romance, Drama)")
         self.date_edit.setPlaceholderText("YYMMDD or Unknown")
         self.release_box = ChoiceBox()
         self.release_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -306,7 +307,12 @@ class MainWindow(QMainWindow):
         form.addRow("Producer", self.producer_edit)
         form.addRow("Date", self.date_edit)
         form.addRow("Flags", self.flags_edit)
-        form.addRow(toggles)
+        self.adult_hint = label("", "dim", wrap=True)
+        flags = QVBoxLayout()
+        flags.setSpacing(4)
+        flags.addWidget(toggles)
+        flags.addWidget(self.adult_hint)
+        form.addRow(flags)
         form.addRow("Tags", self.tags_edit)
         form.addRow(self.genre_row_holder)
         for edit in (self.title_edit, self.producer_edit, self.date_edit, self.flags_edit, self.tags_edit):
@@ -374,14 +380,14 @@ class MainWindow(QMainWindow):
         self._set_view("cover_size", "medium")
 
     def _apply_view(self) -> None:
-        """Bring sizes and colours in line with the options."""
+        """Bring sizes and colors in line with the options."""
         app, schemes = QApplication.instance(), Qt.ColorScheme
-        for name in ("text_size", "cover_size", "colours"):
+        for name in ("text_size", "cover_size", "colors"):
             self.view_actions[name, getattr(self.options, name)].setChecked(True)
-        set_look(self.options.text_size, self.options.colours)
+        set_look(self.options.text_size, self.options.colors)
         # Also tells the system, which draws the title bar and the file dialogs.
         app.styleHints().setColorScheme({"light": schemes.Light, "dark": schemes.Dark}.get(
-            self.options.colours, schemes.Unknown))
+            self.options.colors, schemes.Unknown))
         apply_theme(app)
         self.setMinimumSize(min(scaled(980), 1200), min(scaled(600), 700))
         for heading in self.findChildren(StepHeading):
@@ -394,7 +400,7 @@ class MainWindow(QMainWindow):
             tile = self.result_list.itemWidget(item)
             tile.cover.setFixedSize(*COVER_SIZES[self.options.cover_size])
             item.setSizeHint(tile.sizeHint())
-        self.refresh_colours()
+        self.refresh_colors()
 
     def eventFilter(self, watched, event) -> bool:
         if event.type() == QEvent.Type.Wheel and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -430,6 +436,7 @@ class MainWindow(QMainWindow):
             self.genre_buttons[name] = toggle
             self.genre_row.addWidget(toggle)
         self.genre_row_holder.setVisible(bool(names))
+        self.tags_edit.setPlaceholderText("Pick below or type your own" if names else "Your own, separated by commas")
 
     # ----------------------------------------------------- background work
 
@@ -548,10 +555,10 @@ class MainWindow(QMainWindow):
         item.setToolTip(f"{item.text()}\n{text}")
         item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, text)
 
-    def refresh_colours(self) -> None:
-        """Redraw what does not follow a change of colours by itself."""
+    def refresh_colors(self) -> None:
+        """Redraw what does not follow a change of colors by itself."""
         for tile in self.result_list.findChildren(ResultTile):
-            tile.refresh_colours()
+            tile.refresh_colors()
         for row in range(self.folder_list.count()):
             item = self.folder_list.item(row)
             self._show_status(item, self.folders[item.data(Qt.ItemDataRole.UserRole)])
@@ -803,10 +810,8 @@ class MainWindow(QMainWindow):
     def _release_chosen(self, index: int) -> None:
         if self._filling or self.parts is None or not 0 <= index < len(self.releases):
             return
-        # Producer and date belong to the release. Title, flags and tags stay as edited.
-        self.release = self.releases[index]
-        facts = parts_from(self.candidate.vn, self.release, self.current.parsed.producer)
-        self.parts = replace(self.parts, producer=facts.producer, date=facts.date)
+        before, self.release = self.release, self.releases[index]
+        self.parts = follow_release(self.parts, self.current.parsed, self.base, self.candidate.vn, before, self.release)
         self._fill_fields()
         self._update_preview()
 
@@ -878,6 +883,10 @@ class MainWindow(QMainWindow):
         facts = release_text(self.release)
         self.release_facts.setText(clean(facts))
         self.release_facts.setVisible(bool(facts))
+        hint = adult_hint(self.parts, self.current.parsed, self.base, self.candidate.vn, self.release,
+                          self.releases) if ready else ""
+        self.adult_hint.setText(hint)
+        self.adult_hint.setVisible(bool(hint))
         original = self.candidate.vn.get("alttitle") if self.candidate else None
         self._filling = True
         self.original_check.setVisible(bool(ready and original and original != self.candidate.title))
@@ -890,7 +899,7 @@ class MainWindow(QMainWindow):
             self.warnings.hide()
             self.add_button.setEnabled(False)
             return
-        self.new_name.setText(coloured_name(self.parts, self.options.layout))
+        self.new_name.setText(colored_name(self.parts, self.options.layout))
         unchanged = self.parts.build(self.options.layout) == self.current.parsed.name
         problem = "This folder already has exactly this name." if unchanged else self._problem()
         self.problem.setText(problem)

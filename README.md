@@ -72,7 +72,7 @@ at each start, so they need a moment longer than the scripts. The terminal
 version takes the options listed below, for example
 `VNRename-CLI.exe "D:\Visual Novels" --dry-run`.
 
-PyQt6 is licensed under the GPL (version 3) unless you buy a commercial licence.
+PyQt6 is licensed under the GPL (version 3) unless you buy a commercial license.
 If you give `VNRename.exe` to others, the GPL's terms apply to it, including access to
 the source code.
 
@@ -104,8 +104,8 @@ through the pictures. Spoilers are left out.
 **Pictures**: right-click any cover or screenshot to save it in full size, copy
 it, or open it in the browser. A flagged picture can be shown once from there.
 
-**Sizes and colours**: the *View* menu sets the text size, the cover size, and
-light or dark colours. Ctrl and + or - changes the text size, Ctrl+0 resets both
+**Sizes and colors**: the *View* menu sets the text size, the cover size, and
+light or dark colors. Ctrl and + or - changes the text size, Ctrl+0 resets both
 sizes, and Ctrl with the mouse wheel over the results changes the cover size.
 
 Under *Options* you can set:
@@ -113,7 +113,7 @@ Under *Options* you can set:
 - the order of the parts of a name, and which parts to leave out
 - the VNDB ID as an extra part, such as `[VNDB-v4]`. It is off by default. A
   folder with an ID is found again without a search by title.
-- original instead of romanised titles
+- original instead of romanized titles
 - your own flag buttons
 - whether pictures that VNDB flags as sexual or violent are blurred, hidden or shown
 - whether each renamed folder gets a link to its VNDB page (`VN Shortcut.url`).
@@ -142,8 +142,8 @@ For each folder you:
    Enter picks the first result only if it is a strong and clear match;
    otherwise Enter skips the folder.
 2. **Check the new name.** Enter adds it to the plan. `e` edits producer, date,
-   title, flags and tags. `r` picks another release, which changes the date and
-   producer. "Left out" lists text from the old name that the new one drops.
+   title, flags and tags. `r` picks another release, which changes the date,
+   the producer and the `18+` flag. "Left out" lists text from the old name that the new one drops.
 
 `s` skips a folder, `b` returns to the previous one, and `q` finishes early.
 At the end you see the whole plan. **Only typing `yes` there renames anything.**
@@ -156,17 +156,30 @@ At the end you see the whole plan. **Only typing `yes` there renames anything.**
 | `[YYMMDD]` | Release date, or `Unknown` if VNDB has no full date |
 | `[L1]` to `[L5]` | Length, from very short to very long. Omitted if unknown. |
 | `{Flags}` | Anything you like. Flags already in the name are kept. |
-| `{18+}` | Adult content |
-| `{EN}` / `{MTL}` | Playable in English / the translation is machine-made |
+| `{18+}` | Adult content. See below for how it is set. |
 | `{Uncensored}` | Without mosaics |
+| `{EN}` / `{MTL}` | Playable in English / the translation is machine-made |
 | `{ISO}` | Disc images or an installer, not ready to play. Never added automatically. |
 | `{♫}` | A soundtrack was found in the folder name, release title or file names |
 | `{★}` | A fandisc was found in the file names, or the old name said `+ Fandisc` |
 | `(Romance)` | Your own tags. Kept if the folder already follows this format. |
 
-`18+`, `EN`, `MTL` and `Uncensored` are added automatically if the old name says so
-in brackets, for example `[English]` or `(uncensored)`. VNDB's own data never adds
-them, because it doesn't know which edition is in your folder.
+`18+`, `Uncensored`, `EN` and `MTL` are added automatically if the old name says so
+in brackets, for example `[English]` or `(uncensored)`.
+
+VNDB rates each release, not the visual novel as a whole, so `18+` is decided in
+this order:
+
+1. **The folder.** A note such as `(R18)`, or a file in it such as
+   `18+ patch.exe`, turns the flag on. A note such as `[All Ages]` leaves it off.
+2. **The chosen release.** The flag is on if VNDB rates it 18+ or lists adult
+   scenes. It follows when you pick another release, unless you changed it yourself.
+3. **You.** If a title exists both ways, for example as an all-ages version with an
+   18+ patch, a hint says so. The program can't see whether a patch is already
+   installed, so turn the flag on or off to match your copy.
+
+The other flags are never taken from VNDB, because it doesn't know which edition
+is in your folder.
 
 The release date is that of the first official, complete release in the original
 language. If the old name contains the date of another release, that release is
@@ -227,7 +240,7 @@ folder. Deleting the history removes the ability to undo.
 | `vnrename/gui/window.py` | The main window and its four steps |
 | `vnrename/gui/details.py` | The details window |
 | `vnrename/gui/dialogs.py` | Review, history and options |
-| `vnrename/gui/widgets.py`, `covers.py`, `style.py` | Building blocks, loading and showing covers, sizes and colours |
+| `vnrename/gui/widgets.py`, `covers.py`, `style.py` | Building blocks, loading and showing covers, sizes and colors |
 | `packaging/` | The recipe for the .exe files, and the script that draws its icon |
 | `tests/` | Tests, with a local stand-in for VNDB |
 

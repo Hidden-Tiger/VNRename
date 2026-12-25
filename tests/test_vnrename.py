@@ -7,6 +7,7 @@ import io
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -107,10 +108,55 @@ class FlagTests(TempCase):
         self.assertEqual(self.flags("D {★}", "fandisc.iso"), ["★"])
 
     def test_notes_in_the_name_become_flags(self):
-        for name, expected in (("A [English] (uncensored)", ["EN", "Uncensored"]), ("B (R18) [MTL]", ["18+", "MTL"]),
+        for name, expected in (("A [English] (uncensored)", ["Uncensored", "EN"]), ("B (R18) [MTL]", ["18+", "MTL"]),
                                ("C (Kenneth) [Eng Patch]", ["EN"]), ("English Lessons", []), ("D (2018)", [])):
             with self.subTest(name=name):
                 self.assertEqual(self.flags(name), expected)
+
+    def adult(self, vn_id, name="Game", files=(), title=None):
+        """What is suggested for a folder: flags, and the hint for the user."""
+        self.folder(name, *files)
+        vn = next(v for v in VNS if v["id"] == vn_id)
+        releases = vndb.sort_releases([r for r in RELEASES if r["vns"][0]["id"] == vn_id], vn)
+        release = next((r for r in releases if r["title"] == title), releases[0])
+        parsed = parse_folder(name)
+        parts = vndb.suggest_parts(parsed, str(self.base), vn, release)
+        return parts.flags, vndb.adult_hint(parts, parsed, str(self.base), vn, release, releases)
+
+    def test_adult_flag_follows_the_release(self):
+        self.assertEqual(self.adult("v97"), (("18+",), ""))                       # only exists as 18+
+        self.assertEqual(self.adult("v4", "B"), ((), ""))                         # never 18+
+        flags, hint = self.adult("v33", "C")                                      # both, original is 18+
+        self.assertEqual(flags, ("18+",))
+        self.assertIn("without adult scenes", hint)
+        flags, hint = self.adult("v33", "D", title="Kanon All Ages")
+        self.assertEqual(flags, ())
+        self.assertIn("18+ version", hint)
+        flags, hint = self.adult("v12", "E")                                      # all ages, with a patch
+        self.assertEqual(flags, ())
+        self.assertIn("18+ patch", hint)
+
+    def test_the_folder_knows_better_than_the_release(self):
+        self.assertEqual(self.adult("v12", "A", ["R18 Patch.exe"]), (("18+",), ""))
+        self.assertEqual(self.adult("v12", "B (18+ patch)"), (("18+",), ""))
+        self.assertEqual(self.adult("v33", "C [All Ages]"), ((), ""))
+        self.assertEqual(self.adult("v33", "D (全年齢版)"), ((), ""))
+        self.assertEqual(self.adult("v4", "E", ["patch.exe", "adult.txt", "patch 2018.zip"]), ((), ""))
+
+    def test_adult_flag_after_choosing_another_release(self):
+        vn = next(v for v in VNS if v["id"] == "v33")
+        adult, all_ages = (r for r in RELEASES if r["vns"][0]["id"] == "v33")
+        parsed, base = parse_folder("Kanon"), str(self.base)
+        follow = lambda parts, a, b: vndb.follow_release(parts, parsed, base, vn, a, b)
+        first = vndb.suggest_parts(parsed, base, vn, adult)
+        second = follow(replace(first, flags=("18+", "EN"), title="Mine"), adult, all_ages)
+        self.assertEqual((second.flags, second.title, second.date), (("EN",), "Mine", "000107"))
+        self.assertEqual(follow(second, all_ages, adult).flags, ("18+", "EN"))
+        turned_off = replace(first, flags=())                                     # the user's own choice stays
+        self.assertEqual(follow(turned_off, adult, all_ages).flags, ())
+        turned_on = replace(second, flags=("18+",))
+        self.assertEqual(follow(turned_on, all_ages, all_ages).flags, ("18+",))
+        self.assertEqual(vndb.adult_hint(turned_on, parsed, base, vn, all_ages, [adult, all_ages]), "")
 
     def test_only_lost_notes_are_reported(self):
         parsed = parse_folder("A [English Patch] (iso+mds) + Soundtrack")
@@ -294,7 +340,7 @@ class VndbTests(unittest.TestCase):
         score = vndb.score(VNS[1], "tomoyo after")
         self.assertTrue(0.8 < score < main_CLI.CONFIDENT, score)
 
-    def test_later_edition_does_not_favour_a_spin_off(self):
+    def test_later_edition_does_not_favor_a_spin_off(self):
         main = {"id": "v5", "title": "Little Busters!", "released": "2007-07-27"}
         spin_off = {"id": "v6", "title": "Little Busters! SS", "released": "2012-10-29"}
         first, second = (vndb.score(vn, "Little Busters", "121026") for vn in (main, spin_off))
@@ -421,10 +467,17 @@ class ConversationTests(TempCase):
                       "s", "yes"])
         self.assertEqual(self.names(), ["Kanon", "[Key][080229][L5] Title - 2 {18+} (Drama)"])
 
+    def test_mixed_title_gives_a_hint(self):
+        self.folder("Kanon")
+        _, output = self.run_cli(["1", "r", "2", "y", "yes"])
+        self.assertIn("without adult scenes", output)
+        self.assertIn("There is also an 18+ version", output)
+        self.assertEqual(self.names(), ["[Key][000107][L4] Kanon"])
+
     def test_outage_then_retry(self):
         self.folder("Kanon")
         self.run_cli(["r", "1", "y", "yes"], fake=[500])
-        self.assertEqual(self.names(), ["[Key][990604][L4] Kanon"])
+        self.assertEqual(self.names(), ["[Key][990604][L4] Kanon {18+}"])
 
     def test_one_failure_does_not_stop_the_rest(self):
         self.folder("CLANNAD"), self.folder("Kanon")
@@ -438,7 +491,7 @@ class ConversationTests(TempCase):
             code, output = self.run_cli(["1", "y", "1", "y", "yes"])
         self.assertEqual(code, 1)
         self.assertIn("Access denied", output)
-        self.assertEqual(self.names(), ["CLANNAD", "[Key][990604][L4] Kanon"])
+        self.assertEqual(self.names(), ["CLANNAD", "[Key][990604][L4] Kanon {18+}"])
 
     def test_markup_and_escape_codes_in_names_are_harmless(self):
         # Windows does not allow the escape character in names.

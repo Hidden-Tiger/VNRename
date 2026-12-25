@@ -57,7 +57,7 @@ class CoverLoader(QObject):
     """Downloads each picture once. ``loaded`` also tells about failed ones."""
 
     loaded = pyqtSignal(str)
-    message = pyqtSignal(str, str)                       # what became of saving or copying, and a theme colour
+    message = pyqtSignal(str, str)                       # what became of saving or copying, and a theme color
     _copied = pyqtSignal(QImage)
     _downloaded = pyqtSignal(str, QImage)
 

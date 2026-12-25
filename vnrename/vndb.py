@@ -14,7 +14,8 @@ from datetime import datetime
 import requests
 
 from .naming import (
-    UNKNOWN_DATE, UNKNOWN_PRODUCER, NameParts, ParsedFolder, format_date, merge_flags, search_terms,
+    ADULT, UNKNOWN_DATE, UNKNOWN_PRODUCER, NameParts, ParsedFolder, adult_evidence, format_date, merge_flags,
+    search_terms,
 )
 
 API_URL = "https://api.vndb.org/kana"
@@ -116,7 +117,7 @@ def score(vn: dict, query: str, date: str = "", producer: str = "") -> float:
     """How well a VN fits the folder, from 0 to 1.
 
     Only evidence the folder name really contains is counted. A folder that
-    is just a title can therefore still reach 100 %.
+    is just a title can therefore still reach 100%.
     """
     names = [vn.get("title"), vn.get("alttitle"), *(vn.get("aliases") or []),
              *(t.get("title") for t in vn.get("titles") or [])]
@@ -190,9 +191,63 @@ def parts_from(vn: dict, release: dict | None, folder_producer: str = "") -> Nam
 def suggest_parts(parsed: ParsedFolder, base: str, vn: dict, release: dict | None) -> NameParts:
     """The suggested new name: VNDB's facts plus the folder's own flags and tags."""
     path = os.path.join(base, parsed.name)
-    flags = merge_flags(parsed, path, (release or {}).get("title") or "")
+    flags = merge_flags(parsed, path, (release or {}).get("title") or "", is_adult(release))
     parts = replace(parts_from(vn, release, parsed.producer), flags=tuple(flags), tags=tuple(parsed.tags))
     return parts.without_repeated_tags()
+
+
+# --------------------------------------------------------------------- 18+
+#
+# VNDB rates releases, not visual novels: one title can have an 18+ original,
+# an all-ages edition on Steam and a patch that restores the cut scenes. So the
+# flag follows the chosen release, unless the folder itself says more. Where a
+# title exists both ways, ``adult_hint`` says so, and the user decides.
+
+_COMPUTERS = {"win", "lin", "mac", "dos", "p98"}         # an all-ages console port is no reason for doubt
+
+
+def is_adult(release: dict | None) -> bool:
+    release = release or {}
+    return bool(release.get("has_ero")) or (release.get("minage") or 0) >= 18
+
+
+def follow_release(parts: NameParts, parsed: ParsedFolder, base: str, vn: dict,
+                   before: dict | None, after: dict | None) -> NameParts:
+    """The name after choosing another release.
+
+    Producer and date belong to the release. So does 18+, unless the user has
+    changed that flag. Title, tags and all other flags stay as edited.
+    """
+    facts = parts_from(vn, after, parsed.producer)
+    flags = parts.flags
+    untouched = (ADULT in flags) == is_adult(before)
+    if untouched and adult_evidence(parsed, os.path.join(base, parsed.name)) is None:
+        flags = (ADULT,) * is_adult(after) + tuple(f for f in flags if f != ADULT)
+    return replace(parts, producer=facts.producer, date=facts.date, flags=flags)
+
+
+def adult_hint(parts: NameParts, parsed: ParsedFolder, base: str, vn: dict,
+               release: dict | None, releases: list[dict]) -> str:
+    """Tell the user if VNDB can't settle the 18+ flag, or "" if there is no doubt."""
+    on = is_adult(release)
+    if (release is None or (ADULT in parts.flags) != on     # the user has decided
+            or adult_evidence(parsed, os.path.join(base, parsed.name)) is not None):
+        return ""
+    # Trials don't count, nor do collections: their rating may be about another title in them.
+    def types(entry: dict) -> list[tuple]:
+        return [(v.get("id"), v.get("rtype")) for v in entry.get("vns") or []]
+
+    own = [r for r in releases if _COMPUTERS.intersection(r.get("platforms") or [])]
+    if on:
+        # Cut editions on Steam often have no age rating, or count as "partial".
+        mixed = any(r.get("official") and not r.get("patch") and not r.get("has_ero") and not is_adult(r)
+                    and types(r) in ([(vn.get("id"), "complete")], [(vn.get("id"), "partial")]) for r in own)
+        return "There is also a version without adult scenes. Turn 18+ off if that is yours." if mixed else ""
+    adult = [r for r in own if r.get("has_ero") and types(r) == [(vn.get("id"), "complete")]]
+    if not adult:
+        return ""
+    kind = "patch" if all(r.get("patch") for r in adult) else "version"
+    return f"There is also an 18+ {kind}. Turn 18+ on if you have it."
 
 
 # ------------------------------------------------------------------ client

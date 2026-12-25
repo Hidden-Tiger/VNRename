@@ -39,7 +39,7 @@ def main() -> int:
     apply_theme(app)
     sys.excepthook = report_crash
     window = MainWindow()
-    app.styleHints().colorSchemeChanged.connect(lambda _: (apply_theme(app), window.refresh_colours()))
+    app.styleHints().colorSchemeChanged.connect(lambda _: (apply_theme(app), window.refresh_colors()))
     window.show()
     return app.exec()
 

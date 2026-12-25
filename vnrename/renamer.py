@@ -165,7 +165,7 @@ def _move(source: str, target: str, identity: tuple[int, int] = (0, 0)) -> None:
         raise RenameError("A different folder now has this name.")
     # On Linux and macOS os.rename silently replaces an existing empty folder,
     # so this check matters. The one allowed case is the same folder under a
-    # different capitalisation, on a disk that ignores case.
+    # different capitalization, on a disk that ignores case.
     if os.path.lexists(target) and _identity(target) != _identity(source):
         raise RenameError("The new name is already taken. Nothing was overwritten.")
     try:

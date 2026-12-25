@@ -136,8 +136,8 @@ class ChoiceBox(QComboBox):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        colour = theme().text if self.isEnabled() else theme().dim
-        painter.setPen(QPen(QColor(colour), 1.6, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
+        color = theme().text if self.isEnabled() else theme().dim
+        painter.setPen(QPen(QColor(color), 1.6, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
         x, y = self.width() - 16, self.height() / 2
         painter.drawPolyline([QPointF(x - 4, y - 2), QPointF(x, y + 2), QPointF(x + 4, y - 2)])
 
@@ -169,16 +169,16 @@ class StepHeading(QWidget):
 
 # ------------------------------------------------------------------- names
 
-def coloured_name(parts: NameParts, layout: NameLayout) -> str:
-    """The new name as HTML, each part in its own colour."""
+def colored_name(parts: NameParts, layout: NameLayout) -> str:
+    """The new name as HTML, each part in its own color."""
     t = theme()
-    colours = {"producer": t.producer, "date": t.date, "length": t.length, "title": t.text,
+    colors = {"producer": t.producer, "date": t.date, "length": t.length, "title": t.text,
                "flags": t.flags, "tags": t.tags, "vndb": t.dim}
     html = ""
     for kind, text in parts.segments(layout):
         safe = escape(text).replace("]", "]&#8203;")     # allows a line break after a bracket
         weight = 600 if kind == "title" else 400
-        html += f'<span style="color:{colours[kind]}; font-weight:{weight}">{safe}</span>'
+        html += f'<span style="color:{colors[kind]}; font-weight:{weight}">{safe}</span>'
     return html
 
 
@@ -190,7 +190,7 @@ STATUS_TEXT = {TODO: "Not looked at yet", PLANNED: "In the plan", SKIPPED: "Skip
 
 
 def status_icon(status: str) -> QIcon:
-    """Shapes differ as well as colours, so the status is readable without colour."""
+    """Shapes differ as well as colors, so the status is readable without color."""
     t, size = theme(), 16
     picture = QPixmap(size * 3, size * 3)
     picture.setDevicePixelRatio(3)
@@ -198,8 +198,8 @@ def status_icon(status: str) -> QIcon:
     painter = QPainter(picture)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-    def stroke(colour: str, *points: tuple[float, float]) -> None:
-        painter.setPen(QPen(QColor(colour), 1.8, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
+    def stroke(color: str, *points: tuple[float, float]) -> None:
+        painter.setPen(QPen(QColor(color), 1.8, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
         painter.drawPolyline([QPointF(x, y) for x, y in points])
 
     check = ((4.6, 8.3), (7.0, 10.7), (11.4, 5.6))
@@ -261,7 +261,7 @@ class ResultTile(QWidget):
         text.addWidget(facts)
         row = QHBoxLayout()
         self._match = ElidedLabel()
-        self.refresh_colours()
+        self.refresh_colors()
         row.addWidget(self._match, 1)
         row.addWidget(button("Details", lambda: self.details.emit(candidate), "link"))
         text.addLayout(row)
@@ -272,10 +272,10 @@ class ResultTile(QWidget):
         layout.addWidget(self.cover)
         layout.addLayout(text, 1)
 
-    def refresh_colours(self) -> None:
-        words, colour = match_text(self._score)
+    def refresh_colors(self) -> None:
+        words, color = match_text(self._score)
         self._match.setText(words)
-        self._match.setStyleSheet(f"color: {colour}")
+        self._match.setStyleSheet(f"color: {color}")
 
     def sizeHint(self) -> QSize:
         lines = 5 * self.fontMetrics().height() + 10
@@ -303,7 +303,7 @@ class Notice(QFrame):
         self.hide()
 
     def say(self, text: str, kind: str = "text", action: str = "", callback=None) -> None:
-        """``kind`` is the name of a theme colour: text, ok, warn or danger."""
+        """``kind`` is the name of a theme color: text, ok, warn or danger."""
         self._text.setText(text)
         self._text.setStyleSheet(f"color: {getattr(theme(), kind)}")
         self._action.setText(action)

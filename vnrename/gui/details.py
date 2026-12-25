@@ -1,6 +1,6 @@
 """The details window: pictures on the left, facts on the right.
 
-Facts use the colours their parts have in a folder name, so producer, date and
+Facts use the colors their parts have in a folder name, so producer, date and
 length are found at a glance. Pictures and text grow with the window.
 """
 
@@ -200,7 +200,7 @@ class DetailsDialog(QDialog):
         length, _, time = length_text(vn).partition(", ")
         holder, figures = flow(gap=28)
         votes = f"from {vn['votecount']:,} votes" if vn.get("votecount") else "out of 10"
-        for value, note, colour in (
+        for value, note, color in (
             (f"{vn['rating'] / 10:.1f}" if vn.get("rating") else "–", votes if vn.get("rating") else "not rated", t.flags),
             (length, time or "to read", t.length),
             (vn.get("released") or "Unknown", "first release", t.date),
@@ -210,7 +210,7 @@ class DetailsDialog(QDialog):
             cell.setContentsMargins(0, 0, 0, 0)
             cell.setSpacing(0)
             figure = label(clean(value), "figure")
-            figure.setStyleSheet(f"color: {colour}")
+            figure.setStyleSheet(f"color: {color}")
             cell.addWidget(figure)
             cell.addWidget(label(note, "dim"))
             figures.addWidget(box)
@@ -220,7 +220,7 @@ class DetailsDialog(QDialog):
         column.addWidget(_line())
         column.addSpacing(4)
 
-        rows = [("Developer", self._coloured(self.candidate.developer or "Unknown", t.producer))]
+        rows = [("Developer", self._colored(self.candidate.developer or "Unknown", t.producer))]
         if vn.get("languages"):
             rows.append(("Languages", self._languages(vn)))
         if vn.get("platforms"):
@@ -263,8 +263,8 @@ class DetailsDialog(QDialog):
         column.addWidget(label(text, "section"))
 
     @staticmethod
-    def _coloured(text: str, colour: str) -> str:
-        return f'<span style="color:{colour}; font-weight:600">{escape(clean(text))}</span>'
+    def _colored(text: str, color: str) -> str:
+        return f'<span style="color:{color}; font-weight:600">{escape(clean(text))}</span>'
 
     def _languages(self, vn: dict) -> str:
         """The original language, then English if there is any, then the others."""
@@ -273,7 +273,7 @@ class DetailsDialog(QDialog):
         words = []
         for code in codes:
             name = language(code) + (" (original)" if code == first else "")
-            words.append(self._coloured(name, theme().ok) if code == "en" else escape(name))
+            words.append(self._colored(name, theme().ok) if code == "en" else escape(name))
         return ", ".join(words)
 
     @staticmethod

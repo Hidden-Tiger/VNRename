@@ -1,4 +1,4 @@
-"""Colours, sizes and widget styles, for light and dark themes."""
+"""Colors, sizes and widget styles, for light and dark themes."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ DARK = Theme(
 
 _current = LIGHT
 _scale = 1.0                         # text size chosen by the user, 1.0 is normal
-_colours = "system"                  # or "light" or "dark", if the user chose one
+_colors = "system"                  # or "light" or "dark", if the user chose one
 _normal_size = 0.0                   # the system's own text size, in points
 
 
@@ -58,10 +58,10 @@ def scaled(pixels: float) -> int:
     return round(pixels * _scale)
 
 
-def set_look(text_size: int, colours: str) -> None:
+def set_look(text_size: int, colors: str) -> None:
     """Text size in percent. Takes effect with the next ``apply_theme``."""
-    global _scale, _colours
-    _scale, _colours = text_size / 100, colours
+    global _scale, _colors
+    _scale, _colors = text_size / 100, colors
 
 
 class AppStyle(QProxyStyle):
@@ -98,23 +98,23 @@ class AppStyle(QProxyStyle):
 
 
 def apply_theme(app: QApplication) -> None:
-    """Use the chosen colours and text size; by default, the colours follow the system."""
+    """Use the chosen colors and text size; by default, the colors follow the system."""
     global _current, _normal_size
     _normal_size = _normal_size or app.font().pointSizeF()
     font = app.font()
     font.setPointSizeF(_normal_size * _scale)
     app.setFont(font)
-    dark = _colours == "dark" or (_colours == "system" and app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
+    dark = _colors == "dark" or (_colors == "system" and app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
     _current = t = DARK if dark else LIGHT
     palette = QPalette()
     role = QPalette.ColorRole
-    for r, colour in (
+    for r, color in (
         (role.Window, t.window), (role.Base, t.field), (role.AlternateBase, t.panel), (role.Button, t.panel),
         (role.Text, t.text), (role.WindowText, t.text), (role.ButtonText, t.text), (role.ToolTipText, t.text),
         (role.ToolTipBase, t.panel), (role.PlaceholderText, t.dim), (role.Highlight, t.accent),
         (role.HighlightedText, t.on_accent), (role.Link, t.accent), (role.Accent, t.accent),
     ):
-        palette.setColor(r, QColor(colour))
+        palette.setColor(r, QColor(color))
     for r in (role.Text, role.WindowText, role.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, r, QColor(t.dim))
     app.setPalette(palette)

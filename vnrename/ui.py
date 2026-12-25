@@ -22,7 +22,7 @@ try:
 except ImportError:
     pass             # Windows consoles have line editing built in
 
-# Only the 16 standard colours, so the user's own terminal theme is respected.
+# Only the 16 standard colors, so the user's own terminal theme is respected.
 PART_STYLES = {
     "producer": "cyan", "date": "green", "length": "blue",
     "title": "bold", "flags": "yellow", "tags": "magenta",
@@ -182,7 +182,7 @@ def releases(items: list[dict], chosen: dict | None) -> None:
     console.print(Padding(table, (0, 0, 0, 1)))
 
 
-def coloured_name(parts: NameParts) -> Text:
+def colored_name(parts: NameParts) -> Text:
     return Text.assemble(*((text, PART_STYLES[kind]) for kind, text in parts.segments()))
 
 
@@ -192,7 +192,7 @@ def preview(parsed: ParsedFolder, parts: NameParts, vn: dict, release: dict | No
     grid.add_column(style="dim", no_wrap=True)
     grid.add_column(overflow="fold")
     grid.add_row("Now", clean(parsed.name))
-    grid.add_row("New", coloured_name(parts))
+    grid.add_row("New", colored_name(parts))
     grid.add_row("", "")
     if release:
         date = release.get("released") or "no date"

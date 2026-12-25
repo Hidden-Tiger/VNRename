@@ -160,7 +160,7 @@ class FlowTests(GuiCase):
             dialog.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
             self.click(dialog.run_button)
         self.review(act)
-        self.assertEqual(self.names(), ["CLANNAD", "[Key][990604][L4] Kanon"])
+        self.assertEqual(self.names(), ["CLANNAD", "[Key][990604][L4] Kanon {18+}"])
         self.assertEqual([p.old for p in window.plan()], ["CLANNAD"])
 
 
@@ -220,7 +220,7 @@ class OldBugTests(GuiCase):
         window = self.open("Saya no Uta")
         self.wait_for_name()
         window.original_check.click()
-        self.assertEqual(self.wait_for_name(), "[Nitroplus][031226][L2] 沙耶の唄")
+        self.assertEqual(self.wait_for_name(), "[Nitroplus][031226][L2] 沙耶の唄 {18+}")
 
 
 class CoverTests(GuiCase):
@@ -485,7 +485,7 @@ class ViewTests(GuiCase):
         super().setUp()
         self.addCleanup(lambda: (style.set_look(100, "system"), style.apply_theme(app)))
 
-    def test_sizes_and_colours(self):
+    def test_sizes_and_colors(self):
         window = self.open("CLANNAD")
         self.wait_for_name()
         normal = app.font().pointSizeF()
@@ -493,14 +493,14 @@ class ViewTests(GuiCase):
         cover = tile.cover.width()
         window.view_actions["text_size", 130].trigger()
         window.view_actions["cover_size", "large"].trigger()
-        window.view_actions["colours", "dark"].trigger()
+        window.view_actions["colors", "dark"].trigger()
         self.assertAlmostEqual(app.font().pointSizeF(), normal * 1.3, places=1)
         self.assertGreater(tile.cover.width(), cover)
         self.assertGreater(window.result_list.item(0).sizeHint().height(), tile.cover.height())
         self.assertIs(style.theme(), style.DARK)
         self.assertEqual(dialogs.Options.load(self.settings), window.options)
         window._reset_sizes()
-        self.assertEqual((tile.cover.width(), window.options.colours), (cover, "dark"))
+        self.assertEqual((tile.cover.width(), window.options.colors), (cover, "dark"))
         for _ in range(9):
             window._step_view("text_size", dialogs.TEXT_SIZES, 1)    # stops at the largest
         self.assertEqual(window.options.text_size, 150)
@@ -517,6 +517,37 @@ class ViewTests(GuiCase):
 
 
 class UtilityTests(GuiCase):
+    def test_adult_flag(self):
+        window = self.open("Kanon", "CLANNAD")
+        self.go_to("Kanon")
+        self.wait_for_name()
+        button = window.flag_buttons["18+"]
+        self.assertEqual(list(window.flag_buttons)[:2], ["18+", "Uncensored"])
+        self.assertTrue(button.isChecked())
+        self.assertIn("without adult scenes", window.adult_hint.text())
+        window.release_box.setCurrentIndex(1)
+        self.assertFalse(button.isChecked())
+        self.assertEqual(window.flags_edit.text(), "")
+        self.assertIn("18+ version", window.adult_hint.text())
+        self.click(button)                               # the user has the last word
+        self.assertFalse(window.adult_hint.isVisible())
+        self.assertEqual(window.flags_edit.text(), "18+")
+        self.go_to("CLANNAD")
+        self.wait_for_name()
+        self.assertFalse(button.isChecked() or window.adult_hint.isVisible())
+
+    def test_tag_placeholder_fits_what_is_offered(self):
+        window = self.open("CLANNAD")
+        self.wait(lambda: window.genre_buttons)
+        self.assertEqual(window.tags_edit.placeholderText(), "Pick below or type your own")
+        window._fill_genres([])
+        self.assertEqual(window.tags_edit.placeholderText(), "Your own, separated by commas")
+
+    def test_color_choice_of_version_2_2_is_kept(self):
+        self.open()
+        self.settings.setValue("colours", "dark")
+        self.assertEqual(dialogs.Options.load(self.settings).colors, "dark")
+
     def test_genres_become_tags(self):
         window = self.open("CLANNAD", "Kanon")
         self.wait_for_name()
@@ -546,13 +577,13 @@ class UtilityTests(GuiCase):
 
     def test_vndb_id_finds_the_same_visual_novel_again(self):
         window = self.open("[Someone][VNDB-v33] A name nobody can find")
-        self.assertEqual(self.wait_for_name(), "[Key][990604][L4] Kanon")
+        self.assertEqual(self.wait_for_name(), "[Key][990604][L4] Kanon {18+}")
         self.assertEqual(window.search_status.text(), "1 result for “v33”")
 
     def test_release_line_and_folder_menu(self):
         window = self.open("CLANNAD")
         self.wait_for_name()
-        self.assertEqual(window.release_facts.text(), "Japanese")
+        self.assertEqual(window.release_facts.text(), "Japanese, Windows")
         with mock.patch.object(window_module.QDesktopServices, "openUrl") as show:
             action(window.folder_menu("CLANNAD"), "Open folder").trigger()
         self.assertEqual(Path(show.call_args[0][0].toLocalFile()), self.base / "CLANNAD")
@@ -568,11 +599,11 @@ class OptionTests(GuiCase):
         self.assertEqual(dialogs.Options.load(self.settings), chosen)
         self.settings.setValue("nameLayout", "date,rubbish")
         self.settings.setValue("coverMode", 7)
-        for key in ("textSize", "coverSize", "colours"):
+        for key in ("textSize", "coverSize", "colors"):
             self.settings.setValue(key, "rubbish")
         loaded = dialogs.Options.load(self.settings)
         self.assertEqual((loaded.layout, loaded.cover_mode), (NameLayout(), "blur"))
-        self.assertEqual((loaded.text_size, loaded.cover_size, loaded.colours), (100, "medium", "system"))
+        self.assertEqual((loaded.text_size, loaded.cover_size, loaded.colors), (100, "medium", "system"))
 
     def test_changing_the_format_empties_the_plan(self):
         window = self.open("CLANNAD")

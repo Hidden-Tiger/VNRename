@@ -16,7 +16,7 @@ from ..renamer import SHORTCUT_NAME, History, PlannedRename, RenameError, Sessio
 from ..ui_text import clean, count
 from .covers import BLUR, COVER, SHOW
 from .style import theme
-from .widgets import COVER_SIZES, ChoiceBox, LayoutEditor, button, coloured_name, label
+from .widgets import COVER_SIZES, ChoiceBox, LayoutEditor, button, colored_name, label
 
 
 # ----------------------------------------------------------------- options
@@ -36,7 +36,7 @@ class Options:
     # Set in the View menu
     text_size: int = 100                                 # percent
     cover_size: str = "medium"
-    colours: str = "system"
+    colors: str = "system"
 
     @classmethod
     def load(cls, settings: QSettings) -> "Options":
@@ -46,7 +46,8 @@ class Options:
             layout = NameLayout(parts)
         except ValueError:                               # nothing saved yet, or unreadable
             layout = DEFAULT_LAYOUT
-        size, covers, colours = (settings.value(k) for k in ("textSize", "coverSize", "colours"))
+        size, covers, colors = (settings.value(k) for k in ("textSize", "coverSize", "colors"))
+        colors = colors or settings.value("colours")     # its name in version 2.2
         return cls(
             cover_mode=mode if mode in (BLUR, COVER, SHOW) else BLUR,
             original_titles=settings.value("originalTitles", False, bool),
@@ -55,7 +56,7 @@ class Options:
             own_flags=tuple(split_list(str(settings.value("ownFlags", "") or ""))),
             text_size=int(size) if str(size) in map(str, TEXT_SIZES) else 100,
             cover_size=covers if covers in COVER_SIZES else "medium",
-            colours=colours if colours in ("light", "dark") else "system",
+            colors=colors if colors in ("light", "dark") else "system",
         )
 
     def save(self, settings: QSettings) -> None:
@@ -66,7 +67,7 @@ class Options:
         settings.setValue("ownFlags", ", ".join(self.own_flags))
         settings.setValue("textSize", self.text_size)
         settings.setValue("coverSize", self.cover_size)
-        settings.setValue("colours", self.colours)
+        settings.setValue("colors", self.colors)
 
 
 class OptionsDialog(QDialog):
@@ -93,7 +94,7 @@ class OptionsDialog(QDialog):
         row.addWidget(self.example, 1)
         row.addWidget(button("Reset", self._reset, "link"))
         column.addLayout(row)
-        self.original = QCheckBox("Use original titles, for example Japanese, instead of romanised ones")
+        self.original = QCheckBox("Use original titles, for example Japanese, instead of romanized ones")
         self.original.setChecked(options.original_titles)
         column.addWidget(self.original)
 
@@ -134,7 +135,7 @@ class OptionsDialog(QDialog):
         self._show_example()
 
     def _show_example(self) -> None:
-        self.example.setText(coloured_name(self._EXAMPLE, self.editor.name_layout()))
+        self.example.setText(colored_name(self._EXAMPLE, self.editor.name_layout()))
 
     def options(self) -> Options:
         return replace(self._before, cover_mode=self.covers.currentData(), original_titles=self.original.isChecked(),
@@ -214,22 +215,22 @@ class ReviewDialog(QDialog):
         session, failed = self._history.new_session(), 0
         self.table.setColumnHidden(2, False)
         for row, item in enumerate(self._plan):
-            text, colour = "Left as it is", theme().dim
+            text, color = "Left as it is", theme().dim
             if row in rows:
                 try:
                     self._history.rename(session, item)
                     self.renamed.append(item)
-                    text, colour = "Renamed", theme().ok
+                    text, color = "Renamed", theme().ok
                     if self._shortcuts and self._vn_ids.get(item.old):
                         add_shortcut(item.new_path, self._vn_ids[item.old])
                 except (RenameError, OSError) as err:
                     if item in self.renamed:             # only the link is missing
-                        text, colour = f"Renamed. {err}", theme().warn
+                        text, color = f"Renamed. {err}", theme().warn
                     else:
                         failed += 1
-                        text, colour = f"Not renamed. {err}", theme().danger
+                        text, color = f"Not renamed. {err}", theme().danger
             result = QTableWidgetItem(clean(text))
-            result.setForeground(QColor(colour))
+            result.setForeground(QColor(color))
             self.table.setItem(row, 2, result)
             now = self.table.item(row, 0)
             now.setFlags(Qt.ItemFlag.ItemIsEnabled)

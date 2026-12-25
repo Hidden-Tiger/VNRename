@@ -32,7 +32,7 @@ from vnrename.renamer import (
     History, PlannedRename, RenameError, folder_problem, folder_warning, list_folders,
     long_path_warning, plan_problem,
 )
-from vnrename.vndb import Candidate, SearchResult, VndbClient, VndbError, parts_from, score, suggest_parts
+from vnrename.vndb import Candidate, SearchResult, VndbClient, VndbError, adult_hint, follow_release, score, suggest_parts
 
 # Enter accepts the first result only if it fits this well and beats the runner-up.
 CONFIDENT, CLEAR_LEAD = 0.85, 0.05
@@ -251,6 +251,8 @@ def review_name(parsed: ParsedFolder, review: Review, candidate: Candidate) -> b
             if os.name == "nt":
                 warnings.append(long_path_warning(os.path.join(review.base, parsed.name), new))
             ui.preview(parsed, parts, vn, release, problem, [w for w in warnings if w])
+            if hint := adult_hint(parts, parsed, review.base, vn, release, releases):
+                ui.info(hint)
             if unchanged:
                 ui.success("This folder already has the right name.")
         show = False
@@ -273,9 +275,7 @@ def review_name(parsed: ParsedFolder, review: Review, candidate: Candidate) -> b
         elif answer == "r" and len(releases) > 1:
             chosen = choose_release(releases, release)
             if chosen is not release:
-                # Producer and date belong to the release. Title, flags and tags stay as edited.
-                facts = parts_from(vn, chosen, parsed.producer)
-                parts = replace(parts, producer=facts.producer, date=facts.date)
+                parts = follow_release(parts, parsed, review.base, vn, release, chosen)
                 release = chosen
             show = True
         elif answer == "c":
@@ -385,7 +385,7 @@ def rename_library(base: str, history: History, dry_run: bool) -> bool:
         return True
     plan = confirm_plan(plan)
     if not plan:
-        ui.info("Cancelled. Nothing was renamed.")
+        ui.info("Canceled. Nothing was renamed.")
         return True
     session = history.new_session()
     ok = run_each(plan, lambda item: history.rename(session, item), "renamed")
@@ -402,7 +402,7 @@ def undo_last(history: History) -> bool:
     items = session.items[::-1]
     ui.plan(items, f"Undo the renames from {session.time.replace('T', ' ')}", reverse=True)
     if not ui.confirm("Bring back the old names?"):
-        ui.info("Cancelled. Nothing was changed.")
+        ui.info("Canceled. Nothing was changed.")
         return True
     return run_each(items, lambda item: history.undo(session.id, item), "restored", reverse=True)
 
