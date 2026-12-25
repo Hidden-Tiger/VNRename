@@ -230,6 +230,21 @@ class VndbTests(unittest.TestCase):
         score = vndb.score(VNS[1], "tomoyo after")
         self.assertTrue(0.8 < score < main_CLI.CONFIDENT, score)
 
+    def test_later_edition_does_not_favour_a_spin_off(self):
+        main = {"id": "v5", "title": "Little Busters!", "released": "2007-07-27"}
+        spin_off = {"id": "v6", "title": "Little Busters! SS", "released": "2012-10-29"}
+        first, second = (vndb.score(vn, "Little Busters", "121026") for vn in (main, spin_off))
+        self.assertGreater(first, second + main_CLI.CLEAR_LEAD)
+
+    def test_edition_in_the_folder_name(self):
+        self.assertGreater(vndb.score(VNS[5], "Kanon ~Standard Edition~"), 0.8)
+
+    def test_all_release_pages_are_read(self):
+        pages = [[{"id": f"r{i}", "released": "2004-04-28"} for i in range(100)],
+                 [{"id": "last", "released": "2012-10-26"}]]
+        with mock.patch.object(self.client, "_post", side_effect=pages):
+            self.assertEqual(self.client.releases(VNS[0], "121026")[0]["id"], "last")
+
     def test_vndb_id(self):
         found = self.client.search("https://vndb.org/v11", parse_folder("x")).candidates
         self.assertEqual([c.id for c in found], ["v11"])
@@ -250,6 +265,13 @@ class VndbTests(unittest.TestCase):
             return vndb.sort_releases(RELEASES[:4], VNS[0], date)[0]["id"]
         self.assertEqual(first(), "r2")                      # not the trial or the patch
         self.assertEqual(first("080229"), "r3")              # the edition named by the folder
+
+    def test_producer_does_not_depend_on_the_order(self):
+        vn = {"id": "v1", "title": "X", "developers": [{"name": "Nitro Plus"}, {"name": "MAGES."}]}
+        names = [{"name": n, "developer": True} for n in ("MAGES.", "Nitro Plus")]
+        for order in (names, names[::-1]):
+            self.assertEqual(vndb.parts_from(vn, {"producers": order}).producer, "Nitro Plus")
+            self.assertEqual(vndb.parts_from(vn, {"producers": order}, "Mages").producer, "MAGES.")
 
     def test_missing_data(self):
         parts = vndb.parts_from({"id": "v1", "title": "X", "developers": [], "length": None}, None)
@@ -312,6 +334,11 @@ class ConversationTests(TempCase):
         self.assertEqual(output.count("Nothing was selected"), 6)
         self.assertNotIn("New name", output)
         self.assertEqual(self.names(), ["CLANNAD"])
+
+    def test_picking_an_unrelated_title_gives_a_warning(self):
+        self.folder("Kanon")
+        _, output = self.run_cli(["f", "Saya no Uta", "1", "c", "f", "v33", "1", "s"])
+        self.assertEqual(output.count("does not look like"), 1)
 
     def test_unknown_title_can_be_skipped(self):
         self.folder("Qwertz")

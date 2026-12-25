@@ -71,7 +71,7 @@ At the end you see the whole plan. **Only typing `yes` there renames anything.**
 
 | Part | Meaning |
 |---|---|
-| `[Producer]` | Developer of the chosen release |
+| `[Producer]` | Developer of the chosen release. With several, the one already in the folder name is preferred. |
 | `[YYMMDD]` | Release date, or `Unknown` if VNDB has no full date |
 | `[L1]` to `[L5]` | Length, from very short to very long. Omitted if unknown. |
 | `{18+}` | Your own flags. Flags already in the name are kept. |

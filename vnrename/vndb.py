@@ -8,6 +8,7 @@ import threading
 import unicodedata
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass
+from datetime import datetime
 
 import requests
 
@@ -19,6 +20,8 @@ API_URL = "https://api.vndb.org/kana"
 TIMEOUT = 10
 ATTEMPTS = 3
 MAX_CANDIDATES = 5
+PAGE_SIZE = 100          # the most VNDB sends at once
+MAX_RELEASE_PAGES = 5
 
 VN_FIELDS = "id,title,alttitle,titles.title,aliases,released,developers.name,olang,length"
 RELEASE_FIELDS = ("id,title,released,official,patch,languages.lang,vns.id,vns.rtype,"
@@ -69,28 +72,38 @@ def similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, _normalize(a), _normalize(b)).ratio()
 
 
+def _main_title(title: str) -> str:
+    return re.split(r"\s*[~～:：]\s*|\s+[-–—]\s*", title, maxsplit=1)[0] or title
+
+
 def _title_similarity(query: str, title: str) -> float:
-    """Like similarity(), but forgiving if the folder leaves out the subtitle.
+    """Like similarity(), but forgiving if only one side has a subtitle.
 
     Such a match stays just below what the interface accepts with a plain
     Enter, because sequels often share their main title.
     """
-    main_title = re.split(r"\s*[~～:：]\s*|\s+[-–—]\s*", title, maxsplit=1)[0]
-    return max(similarity(query, title), 0.84 * similarity(query, main_title))
+    partial = max(similarity(query, _main_title(title)), similarity(_main_title(query), title))
+    return max(similarity(query, title), 0.84 * partial)
 
 
 def _developers(vn: dict) -> list[str]:
     return [d["name"] for d in vn.get("developers") or [] if d.get("name")]
 
 
-def _date_similarity(expected: str, released: str | None) -> float:
+def _date_similarity(expected: str, released: str | None) -> float | None:
+    """Compare the folder's date with the VN's first release.
+
+    Returns None if the date says nothing: a folder that is newer than the
+    first release may simply hold a later edition of the same VN.
+    """
     actual = format_date(released)
     if actual == UNKNOWN_DATE:
-        return 0.5
+        return None
     for digits, score in ((6, 1.0), (4, 0.8), (2, 0.5)):  # same day, month, year
         if expected[:digits] == actual[:digits]:
             return score
-    return 0.0
+    later = datetime.strptime(expected, "%y%m%d") > datetime.strptime(actual, "%y%m%d")
+    return None if later else 0.0
 
 
 def score(vn: dict, query: str, date: str = "", producer: str = "") -> float:
@@ -103,8 +116,9 @@ def score(vn: dict, query: str, date: str = "", producer: str = "") -> float:
              *(t.get("title") for t in vn.get("titles") or [])]
     title = max((_title_similarity(query, n) for n in names if n), default=0.0)
     evidence = [(0.6, title)]
-    if date and vn.get("released"):
-        evidence.append((0.2, _date_similarity(date, vn["released"])))
+    date_score = _date_similarity(date, vn.get("released")) if date else None
+    if date_score is not None:
+        evidence.append((0.2, date_score))
     if producer and _developers(vn):
         evidence.append((0.2, max(similarity(producer, d) for d in _developers(vn))))
     return sum(w * s for w, s in evidence) / sum(w for w, _ in evidence)
@@ -135,7 +149,20 @@ def sort_releases(releases: list[dict], vn: dict, folder_date: str = "") -> list
     return sorted(releases, key=key)
 
 
-def parts_from(vn: dict, release: dict | None) -> NameParts:
+def _pick_producer(names: list[str], vn: dict, folder_producer: str) -> str:
+    """Choose one of several co-developers, the same one every time.
+
+    VNDB does not list a release's producers in a fixed order, so taking the
+    first could give the same folder a different name on every run.
+    """
+    if folder_producer:
+        best = max(sorted(names), key=lambda n: similarity(n, folder_producer))
+        if similarity(best, folder_producer) >= 0.8:
+            return best
+    return next((d for d in _developers(vn) if d in names), min(names))
+
+
+def parts_from(vn: dict, release: dict | None, folder_producer: str = "") -> NameParts:
     """Combine VN and release data into the pieces of the new name."""
     release = release or {}
     producers = [p for p in release.get("producers") or [] if p.get("name")]
@@ -146,7 +173,7 @@ def parts_from(vn: dict, release: dict | None) -> NameParts:
     if date == UNKNOWN_DATE:
         date = format_date(vn.get("released"))
     return NameParts(
-        producer=names[0] if names else UNKNOWN_PRODUCER,
+        producer=_pick_producer(names, vn, folder_producer) if names else UNKNOWN_PRODUCER,
         date=date,
         length=vn.get("length"),
         title=vn.get("title") or "Unknown Title",
@@ -249,10 +276,15 @@ class VndbClient:
         return SearchResult(query, self._wait(self._pool.submit(self._search, query, parsed)))
 
     def releases(self, vn: dict, folder_date: str = "") -> list[dict]:
-        found = self._wait(self._pool.submit(self._post, "release", {
-            "filters": ["vn", "=", ["id", "=", vn["id"]]],
-            "fields": RELEASE_FIELDS, "sort": "released", "results": 100,
-        }))
+        found: list[dict] = []
+        for page in range(1, MAX_RELEASE_PAGES + 1):
+            batch = self._wait(self._pool.submit(self._post, "release", {
+                "filters": ["vn", "=", ["id", "=", vn["id"]]], "fields": RELEASE_FIELDS,
+                "sort": "released", "results": PAGE_SIZE, "page": page,
+            }))
+            found += batch
+            if len(batch) < PAGE_SIZE:
+                break
         return sort_releases(found, vn, folder_date)
 
     def close(self) -> None:

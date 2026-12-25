@@ -32,10 +32,11 @@ from vnrename.renamer import (
     History, PlannedRename, RenameError, folder_problem, folder_warning, list_folders,
     long_path_warning, plan_problem,
 )
-from vnrename.vndb import Candidate, SearchResult, VndbClient, VndbError, parts_from
+from vnrename.vndb import Candidate, SearchResult, VndbClient, VndbError, parts_from, score
 
 # Enter accepts the first result only if it fits this well and beats the runner-up.
 CONFIDENT, CLEAR_LEAD = 0.85, 0.05
+MAX_RELEASES = 20
 
 
 class Finish(Exception):
@@ -182,6 +183,10 @@ def choose_candidate(parsed: ParsedFolder, client: VndbClient,
 
 
 def choose_release(releases: list[dict], current: dict | None) -> dict | None:
+    if len(releases) > MAX_RELEASES:
+        ui.info(f"Showing the {MAX_RELEASES} most relevant of {len(releases)} releases. "
+                "For any other, use e to set the date yourself.")
+        releases = releases[:MAX_RELEASES]
     ui.releases(releases, current)
     while True:
         answer = ui.ask((f"1-{len(releases)}", "choose"), ("Enter", "keep the current one"))
@@ -218,7 +223,7 @@ def edit_parts(parts: NameParts) -> NameParts:
 def compose(parsed: ParsedFolder, base: str, vn: dict, release: dict | None) -> NameParts:
     path = os.path.join(base, parsed.name)
     flags = merge_flags(parsed.flags, path, parsed.name, (release or {}).get("title") or "")
-    parts = replace(parts_from(vn, release), flags=tuple(flags), tags=tuple(parsed.tags))
+    parts = replace(parts_from(vn, release, parsed.producer), flags=tuple(flags), tags=tuple(parsed.tags))
     return parts.without_repeated_tags()
 
 
@@ -243,8 +248,10 @@ def review_name(parsed: ParsedFolder, review: Review, candidate: Candidate) -> b
             review.base, parsed.name, new, list(review.planned.values()))
         if show:
             warnings = [release_error] if release_error else []
-            if candidate.score < 0.6:
-                warnings.append("This is a weak match. Check that it is really the same visual novel.")
+            # Compared with the folder, not with whatever the user searched for.
+            if score(vn, parsed.title, parsed.date, parsed.producer) < 0.6:
+                warnings.append(f"“{candidate.title}” does not look like this folder's name. "
+                                "Check that it is really the same visual novel.")
             if parsed.date and parts.date != parsed.date:
                 warnings.append(f"The folder said {parsed.date}, the new name says {parts.date}. "
                                 "Use r to pick another release, or e to edit.")
@@ -274,7 +281,7 @@ def review_name(parsed: ParsedFolder, review: Review, candidate: Candidate) -> b
             chosen = choose_release(releases, release)
             if chosen is not release:
                 # Producer and date belong to the release. Title, flags and tags stay as edited.
-                facts = parts_from(vn, chosen)
+                facts = parts_from(vn, chosen, parsed.producer)
                 parts = replace(parts, producer=facts.producer, date=facts.date)
                 release = chosen
             show = True
