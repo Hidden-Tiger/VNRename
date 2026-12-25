@@ -1,26 +1,28 @@
-"""Secondary windows: review, history, options and details."""
+"""Secondary windows: options, review and history."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from PyQt6.QtCore import QSettings, Qt, QUrl
-from PyQt6.QtGui import QColor, QDesktopServices
+from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QScrollArea,
+    QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..naming import DEFAULT_LAYOUT, NameLayout, NameParts
+from ..naming import DEFAULT_LAYOUT, NameLayout, NameParts, split_list
 from ..renamer import SHORTCUT_NAME, History, PlannedRename, RenameError, Session, add_shortcut
-from ..ui_text import LENGTHS, clean, count
-from ..vndb import Candidate
-from .covers import BLUR, COVER, SHOW, Cover, CoverLoader
+from ..ui_text import clean, count
+from .covers import BLUR, COVER, SHOW
 from .style import theme
-from .widgets import ChoiceBox, LayoutEditor, button, coloured_name, label
+from .widgets import COVER_SIZES, ChoiceBox, LayoutEditor, button, coloured_name, label
 
 
 # ----------------------------------------------------------------- options
+
+TEXT_SIZES = (85, 100, 115, 130, 150)
+
 
 @dataclass
 class Options:
@@ -30,6 +32,11 @@ class Options:
     original_titles: bool = False
     shortcuts: bool = False
     layout: NameLayout = field(default_factory=NameLayout)
+    own_flags: tuple[str, ...] = ()                      # extra flag buttons
+    # Set in the View menu
+    text_size: int = 100                                 # percent
+    cover_size: str = "medium"
+    colours: str = "system"
 
     @classmethod
     def load(cls, settings: QSettings) -> "Options":
@@ -39,11 +46,16 @@ class Options:
             layout = NameLayout(parts)
         except ValueError:                               # nothing saved yet, or unreadable
             layout = DEFAULT_LAYOUT
+        size, covers, colours = (settings.value(k) for k in ("textSize", "coverSize", "colours"))
         return cls(
             cover_mode=mode if mode in (BLUR, COVER, SHOW) else BLUR,
             original_titles=settings.value("originalTitles", False, bool),
             shortcuts=settings.value("shortcuts", False, bool),
             layout=layout,
+            own_flags=tuple(split_list(str(settings.value("ownFlags", "") or ""))),
+            text_size=int(size) if str(size) in map(str, TEXT_SIZES) else 100,
+            cover_size=covers if covers in COVER_SIZES else "medium",
+            colours=colours if colours in ("light", "dark") else "system",
         )
 
     def save(self, settings: QSettings) -> None:
@@ -51,15 +63,20 @@ class Options:
         settings.setValue("originalTitles", self.original_titles)
         settings.setValue("shortcuts", self.shortcuts)
         settings.setValue("nameLayout", ",".join(self.layout.parts))
+        settings.setValue("ownFlags", ", ".join(self.own_flags))
+        settings.setValue("textSize", self.text_size)
+        settings.setValue("coverSize", self.cover_size)
+        settings.setValue("colours", self.colours)
 
 
 class OptionsDialog(QDialog):
-    _EXAMPLE = NameParts("Key", "040428", 5, "Clannad", ("18+", "♫"), ("Drama",))
+    _EXAMPLE = NameParts("Key", "040428", 5, "Clannad", ("18+", "♫"), ("Drama",), "v4")
     _MODES = ((BLUR, "Blur them"), (COVER, "Hide them completely"), (SHOW, "Show them"))
 
     def __init__(self, options: Options, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Options")
+        self._before = options
         self.setMinimumWidth(460)
         column = QVBoxLayout(self)
         column.setContentsMargins(20, 18, 20, 16)
@@ -81,7 +98,13 @@ class OptionsDialog(QDialog):
         column.addWidget(self.original)
 
         column.addSpacing(12)
-        column.addWidget(label("Covers that VNDB flags as sexual or violent", "heading"))
+        column.addWidget(label("Your own flag buttons", "heading"))
+        self.own_flags = QLineEdit(", ".join(options.own_flags), placeholderText="For example Android, Voice patch")
+        column.addWidget(self.own_flags)
+        column.addWidget(label("Shown next to the built-in ones. Separate with commas.", "dim"))
+
+        column.addSpacing(12)
+        column.addWidget(label("Pictures that VNDB flags as sexual or violent", "heading"))
         self.covers = ChoiceBox()
         for mode, text in self._MODES:
             self.covers.addItem(text, mode)
@@ -114,8 +137,9 @@ class OptionsDialog(QDialog):
         self.example.setText(coloured_name(self._EXAMPLE, self.editor.name_layout()))
 
     def options(self) -> Options:
-        return Options(self.covers.currentData(), self.original.isChecked(),
-                       self.shortcuts.isChecked(), self.editor.name_layout())
+        return replace(self._before, cover_mode=self.covers.currentData(), original_titles=self.original.isChecked(),
+                       shortcuts=self.shortcuts.isChecked(), layout=self.editor.name_layout(),
+                       own_flags=tuple(split_list(self.own_flags.text())))
 
 
 # ------------------------------------------------------------------ review
@@ -278,67 +302,3 @@ class HistoryDialog(QDialog):
         if problems:
             message += " Not restored:\n" + "\n".join(problems[:8])
         self._fill(message)
-
-
-# ----------------------------------------------------------------- details
-
-RELATIONS = {"char": "Shares characters", "fan": "Fandisc", "orig": "Original game", "preq": "Prequel",
-             "seq": "Sequel", "ser": "Same series", "set": "Same setting", "side": "Side story",
-             "par": "Parent story", "alt": "Alternative version"}
-
-
-class DetailsDialog(QDialog):
-    """More about one search result, to tell similar titles apart."""
-
-    def __init__(self, candidate: Candidate, loader: CoverLoader, mode: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        vn = candidate.vn
-        self.setWindowTitle(clean(candidate.title))
-        self.resize(640, 480)
-        cover = Cover(loader, 220, 310, mode)
-        cover.show_image(vn.get("image"), large=True)
-
-        facts = QVBoxLayout()
-        facts.setSpacing(4)
-        title = label(clean(candidate.title), "heading", wrap=True)
-        font = title.font()
-        font.setPointSizeF(font.pointSizeF() * 1.35)
-        title.setFont(font)
-        facts.addWidget(title)
-        if vn.get("alttitle") and vn["alttitle"] != candidate.title:
-            facts.addWidget(label(clean(vn["alttitle"]), "dim", wrap=True))
-        facts.addSpacing(8)
-        rating = f"{vn['rating'] / 10:.1f} out of 10" if vn.get("rating") else "Not rated"
-        for name, value in (("Developer", candidate.developer or "Unknown"),
-                            ("First release", vn.get("released") or "Unknown"),
-                            ("Length", LENGTHS.get(vn.get("length"), "Unknown")), ("Rating", rating)):
-            facts.addWidget(label(f"{name}: {clean(value)}", wrap=True))
-        related = [r for r in vn.get("relations") or [] if r.get("relation_official")]
-        if related:
-            facts.addSpacing(10)
-            facts.addWidget(label("Related visual novels", "heading"))
-            for r in related:
-                kind = RELATIONS.get(r.get("relation"), "Related")
-                facts.addWidget(label(f"{kind}: {clean(r.get('title') or 'Unknown')}", wrap=True))
-        facts.addStretch()
-        content = QWidget()
-        content.setObjectName("clear")
-        content.setLayout(facts)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(content)
-
-        top = QHBoxLayout()
-        top.setSpacing(18)
-        top.addWidget(cover, alignment=Qt.AlignmentFlag.AlignTop)
-        top.addWidget(scroll, 1)
-        buttons = QHBoxLayout()
-        buttons.addWidget(button("Open on vndb.org", lambda: QDesktopServices.openUrl(
-            QUrl(f"https://vndb.org/{candidate.id}"))))
-        buttons.addStretch()
-        buttons.addWidget(button("Close", self.reject))
-        buttons.addWidget(button("Choose this one", self.accept, "primary"))
-        column = QVBoxLayout(self)
-        column.setContentsMargins(20, 18, 20, 16)
-        column.addLayout(top)
-        column.addLayout(buttons)

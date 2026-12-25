@@ -18,6 +18,15 @@ def release(rid, vid, title, released, developer, lang="ja", rtype="complete", o
             "producers": [{"id": "p1", "name": developer, "developer": True}]}
 
 
+def picture(name, sexual=0):
+    return {"url": f"https://t.vndb.org/{name}.jpg", "thumbnail": f"https://t.vndb.org/{name}.t.jpg",
+            "sexual": sexual, "violence": 0}
+
+
+def tag(name, rating, category="cont", spoiler=0):
+    return {"name": name, "rating": rating, "category": category, "spoiler": spoiler}
+
+
 VNS = [
     vn("v4", "Clannad", "CLANNAD", "2004-04-28", "Key", 5),
     vn("v12", "Tomoyo After ~It's a Wonderful Life~", "智代アフター", "2005-11-25", "Key", 3),
@@ -26,6 +35,14 @@ VNS = [
     vn("v97", "Saya no Uta", "沙耶の唄", "2003-12-26", "Nitroplus", 2),
     vn("v33", "Kanon", None, "1999-06-04", "Key", 4),
 ]
+VNS[0].update(
+    rating=87.3, votecount=12345, length_minutes=4694, languages=["fr", "en", "ja"], platforms=["win", "ps2"],
+    image=picture("cover"), screenshots=[picture("shot1"), picture("shot2", sexual=2)],
+    description="A slope.\n[spoiler]The end[/spoiler]\n[From [url=https://example.com/]the site[/url]]",
+    tags=[tag("Drama", 2.8), tag("Romance", 2.9), tag("Comedy", 2.9, spoiler=2), tag("High School", 2.8),
+          tag("Male Protagonist", 3), tag("Sexual Content", 3, "ero")],
+    relations=[{"id": "v12", "relation": "seq", "relation_official": True, "title": "Tomoyo <After>"},
+               {"id": "v99", "relation": "char", "relation_official": False, "title": "Fan game"}])
 RELEASES = [
     release("r1", "v4", "Clannad Trial", "2004-01-01", "Key", rtype="trial"),
     release("r2", "v4", "Clannad", "2004-04-28", "Key"),

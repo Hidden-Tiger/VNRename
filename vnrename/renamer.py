@@ -182,6 +182,12 @@ def _move(source: str, target: str, identity: tuple[int, int] = (0, 0)) -> None:
 SHORTCUT_NAME = "VN Shortcut.url"
 
 
+def save_picture(path: str, data: bytes) -> None:
+    """Save a cover or screenshot where the user chose to."""
+    with open(path, "wb") as file:
+        file.write(data)
+
+
 def add_shortcut(folder: str, vn_id: str) -> None:
     """Put a link to the VNDB page into a folder. Keeps any file already there.
 

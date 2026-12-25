@@ -26,7 +26,12 @@ MAX_RELEASE_PAGES = 5
 
 VN_FIELDS = "id,title,alttitle,titles.title,aliases,released,developers.name,olang,length"
 RELEASE_FIELDS = ("id,title,released,official,patch,languages.lang,vns.id,vns.rtype,"
-                  "producers.name,producers.developer")
+                  "producers.name,producers.developer,languages.mtl,platforms,minage,has_ero,uncensored,voiced")
+# Only loaded for a visual novel the user looks at more closely.
+DETAIL_FIELDS = ("description,languages,platforms,length_minutes,votecount,devstatus,"
+                 "tags.name,tags.rating,tags.spoiler,tags.category,"
+                 "screenshots.url,screenshots.thumbnail,screenshots.sexual,screenshots.violence,"
+                 "relations.id,relations.relation,relations.relation_official,relations.title")
 
 
 class VndbError(Exception):
@@ -178,6 +183,7 @@ def parts_from(vn: dict, release: dict | None, folder_producer: str = "") -> Nam
         date=date,
         length=vn.get("length"),
         title=vn.get("title") or "Unknown Title",
+        vn_id=vn.get("id") or "",
     )
 
 
@@ -205,6 +211,7 @@ class VndbClient:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vndb")
         self._closing = threading.Event()
         self._folders: dict[str, Future] = {}
+        self._known_details: dict[str, Future] = {}
 
     # -- requests
 
@@ -252,6 +259,8 @@ class VndbClient:
         return sorted(scored, key=lambda c: c.score, reverse=True)[:self._limit]
 
     def _find(self, parsed: ParsedFolder) -> SearchResult:
+        if parsed.vn_id and (exact := self._search(parsed.vn_id, parsed)):
+            return SearchResult(parsed.vn_id, exact)
         for query in search_terms(parsed.title):
             candidates = self._search(query, parsed)
             if candidates:
@@ -284,6 +293,17 @@ class VndbClient:
 
     def submit_search(self, query: str, parsed: ParsedFolder) -> Future:
         return self._pool.submit(self._search_result, query, parsed)
+
+    def _details(self, vn_id: str) -> dict:
+        found = self._post("vn", {"filters": ["id", "=", vn_id], "fields": DETAIL_FIELDS})
+        return found[0] if found else {}
+
+    def submit_details(self, vn_id: str) -> Future:
+        """Description, tags, screenshots and so on. Loaded once, unless it failed."""
+        known = self._known_details.get(vn_id)
+        if known is None or known.cancelled() or (known.done() and known.exception()):
+            known = self._known_details[vn_id] = self._pool.submit(self._details, vn_id)
+        return known
 
     def submit_releases(self, vn: dict, folder_date: str = "") -> Future:
         return self._pool.submit(self._releases, vn, folder_date)

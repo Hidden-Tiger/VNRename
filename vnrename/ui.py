@@ -12,7 +12,7 @@ from rich.table import Table
 from rich.text import Text
 
 from . import __version__
-from .naming import NameParts, ParsedFolder, format_date
+from .naming import NameParts, ParsedFolder, dropped_notes, format_date
 from .renamer import PlannedRename, Session
 from .ui_text import LENGTHS, clean
 from .vndb import SearchResult
@@ -202,8 +202,8 @@ def preview(parsed: ParsedFolder, parts: NameParts, vn: dict, release: dict | No
         grid.add_row("Release", clean(source))
     if vn.get("length"):
         grid.add_row("Length", f"L{vn['length']} = {LENGTHS.get(vn['length'], 'Unknown')}")
-    if parsed.leftovers:
-        grid.add_row("Left out", Text(clean(", ".join(parsed.leftovers)), style="yellow"))
+    if lost := dropped_notes(parsed, parts.flags):
+        grid.add_row("Left out", Text(clean(", ".join(lost)), style="yellow"))
     console.print()
     console.print(Panel(grid, title=Text("New name", style="bold"), title_align="left", box=ROUNDED,
                         border_style="red" if problem else "green", padding=(0, 2)))

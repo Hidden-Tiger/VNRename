@@ -10,15 +10,17 @@ import os
 from concurrent.futures import CancelledError, Future
 from dataclasses import dataclass, field, replace
 
-from PyQt6.QtCore import QSettings, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QActionGroup, QDesktopServices, QGuiApplication, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget,
 )
 
+from ..facts import genres, release_text
 from ..naming import (
-    FANDISC, OST, UNKNOWN_DATE, NameParts, ParsedFolder, is_date, parse_folder, split_list,
+    ADULT, ENGLISH, FANDISC, IMAGE, MACHINE, OST, UNCENSORED, UNKNOWN_DATE, NameParts, ParsedFolder, dropped_notes,
+    is_date, parse_folder, split_list,
 )
 from ..renamer import (
     History, PlannedRename, folder_problem, folder_warning, list_folders, long_path_warning, plan_problem,
@@ -26,20 +28,26 @@ from ..renamer import (
 from ..ui_text import clean, count
 from ..vndb import Candidate, SearchResult, VndbClient, VndbError, parts_from, score, suggest_parts
 from .covers import Cover, CoverLoader, cover_url, is_withheld
-from .dialogs import DetailsDialog, HistoryDialog, Options, OptionsDialog, ReviewDialog
-from .style import theme
+from .details import DetailsDialog
+from .dialogs import TEXT_SIZES, HistoryDialog, Options, OptionsDialog, ReviewDialog
+from .style import apply_theme, scaled, set_look, theme
 from .widgets import (
-    FORMATTED, PLANNED, SKIPPED, STATUS_TEXT, TODO, ChoiceBox, ElidedLabel, Notice, ResultTile, StepHeading, button,
-    coloured_name, label, status_icon,
+    COVER_SIZES, FORMATTED, PLANNED, SKIPPED, STATUS_TEXT, TODO, ChoiceBox, ElidedLabel, Notice,
+    ResultTile, StepHeading, button, coloured_name, flow, label, status_icon,
 )
 
-EXTRA_FIELDS = ("image.url,image.thumbnail,image.sexual,image.violence,rating,"
-                "relations.relation,relations.relation_official,relations.title")
+EXTRA_FIELDS = ("image.url,image.thumbnail,image.sexual,image.violence,rating")
 MAX_RESULTS = 15
 COVERS_AHEAD = 7                     # about as many as are visible at once
 CONFIDENT, CLEAR_LEAD = 0.85, 0.05   # when the first result is picked automatically
 
-QUICK_FLAGS = (("18+", "18+", "Adult content"), (OST, f"{OST} OST", "The soundtrack is included"),
+MAX_GENRES = 6                       # suggested as tags
+
+QUICK_FLAGS = ((ADULT, ADULT, "Adult content"), (ENGLISH, ENGLISH, "Playable in English, officially or with a patch"),
+               (MACHINE, MACHINE, "The translation is machine-made"),
+               (UNCENSORED, UNCENSORED, "Without mosaics"),
+               (IMAGE, IMAGE, "Disc images or an installer, not ready to play"),
+               (OST, f"{OST} OST", "The soundtrack is included"),
                (FANDISC, f"{FANDISC} Fandisc", "The fandisc is included"))
 
 
@@ -68,6 +76,10 @@ class MainWindow(QMainWindow):
         self.options = Options.load(self.settings)
         self.client = VndbClient(limit=MAX_RESULTS, extra_fields=EXTRA_FIELDS)
         self.covers = CoverLoader(self)
+        self.covers.message.connect(self._say_briefly)
+        self._brief = ""        # a message that goes away by itself
+        self._brief_timer = QTimer(self, singleShot=True, interval=5000)
+        self._brief_timer.timeout.connect(self._end_brief)
         self._finished.connect(self._deliver)
 
         self.base = ""
@@ -87,8 +99,11 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("VNRename")
         self.resize(1280, 800)
-        self.setMinimumSize(980, 600)
         self._build()
+        self._apply_view()
+        for key, restore in (("windowPlace", self.restoreGeometry), ("columnWidths", self.splitter.restoreState)):
+            if self.settings.value(key) is not None:
+                restore(self.settings.value(key))
         self._show_folder(None)
         self._update_plan_bar()
 
@@ -112,7 +127,7 @@ class MainWindow(QMainWindow):
         holder.setContentsMargins(12, 0, 12, 0)
         holder.addWidget(self.notice)
         column.addLayout(holder)
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setContentsMargins(12, 0, 12, 12)
         splitter.setHandleWidth(10)
         splitter.setChildrenCollapsible(False)
@@ -125,6 +140,9 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         QShortcut(QKeySequence("Ctrl+Return"), self, activated=lambda: self.add_button.click())
         QShortcut(QKeySequence("F5"), self, activated=self.rescan)
+        for keys, step in (("Ctrl++", 1), ("Ctrl+=", 1), ("Ctrl+-", -1)):
+            QShortcut(QKeySequence(keys), self, activated=lambda s=step: self._step_view("text_size", TEXT_SIZES, s))
+        QShortcut(QKeySequence("Ctrl+0"), self, activated=self._reset_sizes)
 
     @staticmethod
     def _panel(minimum: int) -> tuple[QWidget, QVBoxLayout]:
@@ -150,8 +168,35 @@ class MainWindow(QMainWindow):
         row.addWidget(self.rescan_button)
         row.addSpacing(12)
         row.addWidget(button("History and undo", self.show_history))
+        self.view_button = QPushButton("View")
+        self.view_button.setToolTip("Text size, cover size and colours")
+        self.view_button.setMenu(self._build_view_menu())
+        row.addWidget(self.view_button)
         row.addWidget(button("Options", self.show_options))
         return bar
+
+    def _build_view_menu(self) -> QMenu:
+        menu = QMenu(self)
+        self.view_actions = {}
+        for title, name, choices in (
+            ("Text size", "text_size", [(n, "Normal" if n == 100 else f"{n} %") for n in TEXT_SIZES]),
+            ("Cover size", "cover_size", [("small", "Small"), ("medium", "Normal"), ("large", "Large"),
+                                          ("huge", "Very large")]),
+            ("Colours", "colours", [("system", "Same as system"), ("light", "Light"), ("dark", "Dark")]),
+        ):
+            part, group = menu.addMenu(title), QActionGroup(self)
+            for value, text in choices:
+                action = part.addAction(text)
+                action.setCheckable(True)
+                group.addAction(action)
+                action.triggered.connect(lambda _=False, n=name, v=value: self._set_view(n, v))
+                self.view_actions[name, value] = action
+        menu.addSeparator()
+        for text, action in (("Larger text\tCtrl++", lambda: self._step_view("text_size", TEXT_SIZES, 1)),
+                             ("Smaller text\tCtrl+-", lambda: self._step_view("text_size", TEXT_SIZES, -1)),
+                             ("Normal sizes\tCtrl+0", self._reset_sizes)):
+            menu.addAction(text, action)
+        return menu
 
     def _build_folders(self) -> QWidget:
         panel, column = self._panel(230)
@@ -164,6 +209,8 @@ class MainWindow(QMainWindow):
         self.folder_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.folder_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.folder_list.currentItemChanged.connect(lambda item, _: self._folder_clicked(item))
+        self.folder_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.folder_list.customContextMenuRequested.connect(self._folder_menu)
         column.addWidget(self.folder_list, 1)
         self.show_formatted = QCheckBox()
         self.show_formatted.hide()                       # until a library is open
@@ -190,6 +237,8 @@ class MainWindow(QMainWindow):
         self.result_list.setObjectName("results")
         self.result_list.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.result_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.result_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.result_list.viewport().installEventFilter(self)     # Ctrl and the mouse wheel resize the covers
         self.result_list.currentRowChanged.connect(self._result_clicked)
         self.result_list.itemDoubleClicked.connect(
             lambda item: self.show_details(self.result.candidates[self.result_list.row(item)]))
@@ -241,31 +290,29 @@ class MainWindow(QMainWindow):
         self.release_box.currentIndexChanged.connect(self._release_chosen)
         self.original_check = QCheckBox("Use the original title")
         self.original_check.toggled.connect(self._original_toggled)
-        toggles = QHBoxLayout()
-        toggles.setSpacing(5)
+        self.release_facts = label("", "dim", wrap=True)
+        toggles, self.flag_row = flow()
         self.flag_buttons: dict[str, QPushButton] = {}
-        for flag, text, tip in QUICK_FLAGS:
-            toggle = QPushButton(text, checkable=True)
-            toggle.setObjectName("toggle")
-            toggle.setToolTip(tip)
-            toggle.clicked.connect(lambda on, f=flag: self._flag_toggled(f, on))
-            self.flag_buttons[flag] = toggle
-            toggles.addWidget(toggle)
-        toggles.addStretch()
+        self._fill_flag_buttons()
+        self.genre_row_holder, self.genre_row = flow()
+        self.genre_buttons: dict[str, QPushButton] = {}
         form.addRow("Title", self.title_edit)
         form.addRow("", self.original_check)
-        form.addRow("Release", self.release_box)
+        release = QVBoxLayout()
+        release.setSpacing(4)
+        release.addWidget(self.release_box)
+        release.addWidget(self.release_facts)
+        form.addRow("Release", release)
         form.addRow("Producer", self.producer_edit)
         form.addRow("Date", self.date_edit)
         form.addRow("Flags", self.flags_edit)
         form.addRow(toggles)
         form.addRow("Tags", self.tags_edit)
+        form.addRow(self.genre_row_holder)
         for edit in (self.title_edit, self.producer_edit, self.date_edit, self.flags_edit, self.tags_edit):
             edit.textEdited.connect(lambda _: self._fields_edited())
-        for row in range(form.rowCount()):               # line the labels up with the fields
-            item = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
-            if item:
-                item.widget().setMinimumHeight(32)
+        self._form_labels = [item.widget() for row in range(form.rowCount())
+                             if (item := form.itemAt(row, QFormLayout.ItemRole.LabelRole)) and item.widget().text()]
         self.fields = content
         inner.addLayout(form)
         inner.addStretch()
@@ -299,6 +346,90 @@ class MainWindow(QMainWindow):
         self.review_button = button("Review plan…", self.review, "primary")
         row.addWidget(self.review_button)
         return bar
+
+    # ----------------------------------------------------- how things look
+
+    def _say_briefly(self, text: str, kind: str) -> None:
+        self._brief = text
+        self.notice.say(text, kind)
+        self._brief_timer.start()
+
+    def _end_brief(self) -> None:
+        if self.notice.text() == self._brief:            # and not something newer
+            self.notice.say("")
+
+    def _set_view(self, name: str, value) -> None:
+        self.options = replace(self.options, **{name: value})
+        self.options.save(self.settings)
+        self._apply_view()
+
+    def _step_view(self, name: str, choices, step: int) -> None:
+        choices = list(choices)
+        position = choices.index(getattr(self.options, name)) + step
+        if 0 <= position < len(choices):
+            self._set_view(name, choices[position])
+
+    def _reset_sizes(self) -> None:
+        self.options = replace(self.options, text_size=100)
+        self._set_view("cover_size", "medium")
+
+    def _apply_view(self) -> None:
+        """Bring sizes and colours in line with the options."""
+        app, schemes = QApplication.instance(), Qt.ColorScheme
+        for name in ("text_size", "cover_size", "colours"):
+            self.view_actions[name, getattr(self.options, name)].setChecked(True)
+        set_look(self.options.text_size, self.options.colours)
+        # Also tells the system, which draws the title bar and the file dialogs.
+        app.styleHints().setColorScheme({"light": schemes.Light, "dark": schemes.Dark}.get(
+            self.options.colours, schemes.Unknown))
+        apply_theme(app)
+        self.setMinimumSize(min(scaled(980), 1200), min(scaled(600), 700))
+        for heading in self.findChildren(StepHeading):
+            heading.fit()
+        for text in self._form_labels:                   # line the labels up with the fields
+            text.setFixedHeight(scaled(32))
+        self.folder_list.setIconSize(QSize(scaled(16), scaled(16)))
+        for row in range(self.result_list.count()):
+            item = self.result_list.item(row)
+            tile = self.result_list.itemWidget(item)
+            tile.cover.setFixedSize(*COVER_SIZES[self.options.cover_size])
+            item.setSizeHint(tile.sizeHint())
+        self.refresh_colours()
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.Wheel and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            if event.angleDelta().y():
+                self._step_view("cover_size", COVER_SIZES, 1 if event.angleDelta().y() > 0 else -1)
+            return True
+        return super().eventFilter(watched, event)
+
+    @staticmethod
+    def _toggle(text: str, tip: str, action) -> QPushButton:
+        toggle = QPushButton(text, checkable=True)
+        toggle.setObjectName("toggle")
+        toggle.setToolTip(tip)
+        toggle.clicked.connect(lambda on: action(on))
+        return toggle
+
+    def _fill_flag_buttons(self) -> None:
+        self.flag_row.clear()
+        self.flag_buttons.clear()
+        own = [(f, f, "Your own flag") for f in self.options.own_flags if f not in {q[0] for q in QUICK_FLAGS}]
+        for flag, text, tip in (*QUICK_FLAGS, *own):
+            toggle = self._toggle(clean(text).replace("&", "&&"), tip, lambda on, f=flag: self._flag_toggled(f, on))
+            self.flag_buttons[flag] = toggle
+            self.flag_row.addWidget(toggle)
+
+    def _fill_genres(self, names: list[str]) -> None:
+        """Offer the visual novel's genres as tags."""
+        self.genre_row.clear()
+        self.genre_buttons.clear()
+        for name in names[:MAX_GENRES]:
+            toggle = self._toggle(clean(name), "Genre on VNDB. Click to use it as a tag.",
+                                  lambda on, n=name: self._genre_toggled(n, on))
+            self.genre_buttons[name] = toggle
+            self.genre_row.addWidget(toggle)
+        self.genre_row_holder.setVisible(bool(names))
 
     # ----------------------------------------------------- background work
 
@@ -418,7 +549,9 @@ class MainWindow(QMainWindow):
         item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, text)
 
     def refresh_colours(self) -> None:
-        """Redraw what does not follow a change of the system theme by itself."""
+        """Redraw what does not follow a change of colours by itself."""
+        for tile in self.result_list.findChildren(ResultTile):
+            tile.refresh_colours()
         for row in range(self.folder_list.count()):
             item = self.folder_list.item(row)
             self._show_status(item, self.folders[item.data(Qt.ItemDataRole.UserRole)])
@@ -450,6 +583,19 @@ class MainWindow(QMainWindow):
             if not item.isHidden() and self.folders[item.data(Qt.ItemDataRole.UserRole)].status == TODO:
                 return item
         return None
+
+    def _folder_menu(self, position) -> None:
+        item = self.folder_list.itemAt(position)
+        if item:
+            self.folder_menu(item.data(Qt.ItemDataRole.UserRole)).exec(
+                self.folder_list.viewport().mapToGlobal(position))
+
+    def folder_menu(self, name: str) -> QMenu:
+        menu = QMenu(self)
+        menu.addAction("Open folder", lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(os.path.join(self.base, name))))
+        menu.addAction("Copy name", lambda: QGuiApplication.clipboard().setText(name))
+        return menu
 
     # -------------------------------------------------------- one folder
 
@@ -487,6 +633,7 @@ class MainWindow(QMainWindow):
         self._fill_releases()
         self._fill_fields()
         self._update_preview()
+        self._load_genres()
 
     def _clear_result(self) -> None:
         self.result = None
@@ -498,6 +645,7 @@ class MainWindow(QMainWindow):
 
     def _clear_name(self) -> None:
         self.candidate, self.releases, self.release, self.parts = None, [], None, None
+        self._fill_genres([])
         self._fill_releases()
         self._fill_fields()
         self._update_preview()
@@ -556,7 +704,7 @@ class MainWindow(QMainWindow):
         self.search_status.setText(f"{count(len(found), 'result')} for “{clean(result.query)}”")
         self.result_list.blockSignals(True)
         for candidate in found:
-            tile = ResultTile(candidate, self.covers, self.options.cover_mode)
+            tile = ResultTile(candidate, self.covers, self.options.cover_mode, self.options.cover_size)
             tile.details.connect(self.show_details)
             item = QListWidgetItem()
             item.setSizeHint(tile.sizeHint())
@@ -577,9 +725,15 @@ class MainWindow(QMainWindow):
             self._pick(self.result.candidates[row])
 
     def show_details(self, candidate: Candidate) -> None:
-        dialog = DetailsDialog(candidate, self.covers, self.options.cover_mode, self)
-        if dialog.exec() and self.result and candidate in self.result.candidates:
-            self.result_list.setCurrentRow(self.result.candidates.index(candidate))
+        def load(vn_id: str, callback) -> None:
+            self._when_done(self.client.submit_details(vn_id), callback)
+        found = self.result.candidates
+        dialog = DetailsDialog(found, found.index(candidate), self.covers, self.options.cover_mode, load,
+                               self.settings, self)
+        chosen = dialog.exec()
+        dialog.deleteLater()
+        if chosen:
+            self.result_list.setCurrentRow(dialog.index)
 
     # --------------------------------------------------- step 3: the name
 
@@ -601,6 +755,15 @@ class MainWindow(QMainWindow):
         self._fill_releases()
         self._fill_fields()
         self._update_preview(f"{error} The date and producer come from the VN entry instead." if error else "")
+        self._load_genres()
+
+    def _load_genres(self) -> None:
+        self._when_done(self.client.submit_details(self.candidate.id), self._genres_done)
+
+    def _genres_done(self, details: dict | None, _error: str) -> None:
+        if self.parts is not None:                       # without them, there is simply nothing to suggest
+            self._fill_genres(genres(details or {}))
+            self._sync_buttons()
 
     def _fill_releases(self) -> None:
         self._filling = True
@@ -665,6 +828,20 @@ class MainWindow(QMainWindow):
         self._fill_fields()
         self._update_preview()
 
+    def _genre_toggled(self, name: str, on: bool) -> None:
+        if self.parts is None:
+            return
+        tags = [t for t in self.parts.tags if t != name]
+        self.parts = replace(self.parts, tags=tuple([*tags, name] if on else tags))
+        self._fill_fields()
+        self._update_preview()
+
+    def _sync_buttons(self) -> None:
+        for buttons, chosen in ((self.flag_buttons, self.parts.flags if self.parts else ()),
+                                (self.genre_buttons, self.parts.tags if self.parts else ())):
+            for name, toggle in buttons.items():
+                toggle.setChecked(name in chosen)
+
     def _problem(self) -> str:
         """Why the current name can't be added to the plan, or ""."""
         date = self.parts.date
@@ -680,8 +857,8 @@ class MainWindow(QMainWindow):
                          "Check that it is really the same visual novel.")
         if parsed.date and parts.date != parsed.date:
             texts.append(f"The folder said {parsed.date}. Pick another release or change the date if that was right.")
-        if parsed.leftovers:
-            texts.append(f"Left out of the new name: {', '.join(parsed.leftovers)}")
+        if lost := dropped_notes(parsed, parts.flags):
+            texts.append(f"Left out of the new name: {', '.join(lost)}")
         if os.name == "nt":
             texts.append(long_path_warning(os.path.join(self.base, parsed.name), parts.build(self.options.layout)))
         return [clean(t) for t in texts if t]
@@ -697,9 +874,10 @@ class MainWindow(QMainWindow):
         self.skip_button.setVisible(not planned)
         self.add_button.setText("Update plan" if planned else "Add to plan")
 
-        flags = self.parts.flags if ready else ()
-        for flag, toggle in self.flag_buttons.items():
-            toggle.setChecked(flag in flags)
+        self._sync_buttons()
+        facts = release_text(self.release)
+        self.release_facts.setText(clean(facts))
+        self.release_facts.setVisible(bool(facts))
         original = self.candidate.vn.get("alttitle") if self.candidate else None
         self._filling = True
         self.original_check.setVisible(bool(ready and original and original != self.candidate.title))
@@ -805,6 +983,8 @@ class MainWindow(QMainWindow):
         self.options.save(self.settings)
         for cover in self.result_list.findChildren(Cover):
             cover.set_mode(self.options.cover_mode)
+        self._fill_flag_buttons()
+        self._sync_buttons()
         if before.layout == self.options.layout:
             return
         # The format changed, so names that were planned earlier no longer fit it.
@@ -832,6 +1012,8 @@ class MainWindow(QMainWindow):
                 "Nothing has been renamed yet.", "Quit"):
             event.ignore()
             return
+        self.settings.setValue("windowPlace", self.saveGeometry())
+        self.settings.setValue("columnWidths", self.splitter.saveState())
         self._ticket += 1
         self._search_timer.stop()
         self.client.close()

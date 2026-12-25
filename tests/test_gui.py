@@ -11,22 +11,37 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PyQt6.QtCore import QSettings, Qt
-    from PyQt6.QtGui import QImage
+    from PyQt6.QtCore import QBuffer, QEvent, QPoint, QPointF, QSettings, Qt
+    from PyQt6.QtGui import QImage, QWheelEvent
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication, QLabel
 except ImportError as error:
     raise unittest.SkipTest(f"PyQt6 is not available: {error}")
 
 from tests.fake_vndb import FakeVndb
 from tests.test_vnrename import tree
 from vnrename import vndb
-from vnrename.gui import covers, dialogs
+from vnrename.gui import covers, details, dialogs, style, window as window_module
 from vnrename.gui.window import MainWindow
 from vnrename.naming import NameLayout
 from vnrename.renamer import SHORTCUT_NAME, History
 
 app = QApplication.instance() or QApplication([])
+
+
+def _png():
+    image, buffer = QImage(4, 6, QImage.Format.Format_RGB32), QBuffer()
+    image.fill(0x336699)
+    buffer.open(QBuffer.OpenModeFlag.WriteOnly)
+    image.save(buffer, "PNG")
+    return bytes(buffer.data())
+
+
+PNG = _png()
+
+
+def action(menu, text):
+    return next(a for a in menu.actions() if a.text() == text)
 
 
 class GuiCase(unittest.TestCase):
@@ -61,11 +76,23 @@ class GuiCase(unittest.TestCase):
             window.open_library(str(self.base))
         return window
 
+    def details_of(self, act, row=0):
+        """Open the details and let ``act(dialog)`` play the user; its result closes the window."""
+        def run(dialog):
+            dialog.show()
+            result = act(dialog)
+            dialog.done(int(bool(result)))
+            return int(bool(result))
+        with mock.patch.object(details.DetailsDialog, "exec", run):
+            self.window.show_details(self.window.result.candidates[row])
+
     @staticmethod
     def _close(window):
         for folder in window.folders.values():
             folder.planned = None                        # otherwise closing asks a question
         window.close()
+        window.deleteLater()                             # or every later test restyles it as well
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def wait(self, condition, seconds=5):
         end = time.monotonic() + seconds
@@ -327,16 +354,225 @@ class EditingTests(GuiCase):
         self.assertEqual(window.old_name.textFormat(), Qt.TextFormat.PlainText)
 
 
+def texts(dialog):
+    return "\n".join(w.text() for w in dialog._scroll.widget().findChildren(QLabel))
+
+
+class DetailsTests(GuiCase):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(covers.CoverLoader, "_fetch", lambda loader, url: self.fetched(url))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def fetched(self, url):
+        return b"" if "broken" in url else PNG
+
+    def test_facts_and_pictures(self):
+        self.open("CLANNAD")
+        self.wait_for_name()
+
+        def look(dialog):
+            self.wait(lambda: "Story" in texts(dialog))
+            shown = texts(dialog)
+            for part in ("8.7", "from 12,345 votes", "Very long", "about 78 hours", "2004-04-28", "Japanese (original)",
+                         "English", "Windows, PS2", "Drama", "Tomoyo &lt;After&gt;", "[From the site]"):
+                self.assertIn(part, shown)
+            for part in ("The end", "Fan game", "Comedy", "Protagonist", "Sexual Content"):
+                self.assertNotIn(part, shown)            # spoilers, unofficial works, noise
+            self.assertEqual([t._hidden() for t in dialog._thumbs], [False, False, True])
+            QTest.mouseClick(dialog._thumbs[1], Qt.MouseButton.LeftButton)
+            self.assertIn("shot1", dialog.picture._url)
+            dialog.activateWindow()
+            self.wait(dialog.isActiveWindow)
+            QTest.keyClick(dialog, Qt.Key.Key_Left)
+            self.assertIn("cover", dialog.picture._url)
+        self.details_of(look)
+
+    def test_failed_details_still_show_the_basics(self):
+        self.open("CLANNAD")
+        self.wait_for_name()
+        self.wait(lambda: self.window.genre_buttons)
+        self.window.client._known_details.clear()
+        self.fake.failures = [500]
+
+        def look(dialog):
+            self.wait(lambda: "could not be loaded" in texts(dialog))
+            self.assertIn("2004-04-28", texts(dialog))
+        self.details_of(look)
+
+    def test_paging_and_choosing(self):
+        window = self.open("Fate")
+        self.wait(lambda: window.result and len(window.result.candidates) == 2)
+        other = window.result.candidates[1]
+
+        def look(dialog):
+            self.assertFalse(dialog.previous.isEnabled())
+            self.click(dialog.next)
+            self.assertIs(dialog.candidate, other)
+            self.assertFalse(dialog.next.isEnabled())
+            return True
+        self.details_of(look)
+        self.wait_for_name()
+        self.assertIs(window.candidate, other)
+
+    def test_answers_after_closing_are_ignored(self):
+        self.open("CLANNAD")
+        self.wait_for_name()
+        waiting = []
+        self.window._when_done = lambda future, callback: waiting.append(callback)
+        self.details_of(lambda dialog: None)
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        waiting[0]({}, "")
+
+    def test_text_and_picture_grow_with_the_window(self):
+        self.open("CLANNAD")
+        self.wait_for_name()
+
+        def look(dialog):
+            def size():
+                app.processEvents()
+                title = dialog._scroll.widget().findChild(QLabel, "bigTitle")
+                return title.font().pointSizeF(), dialog.picture.height()
+            dialog.resize(940, 680)
+            small = size()
+            dialog.resize(1500, 1080)
+            large = size()
+            self.assertGreater(large[0], small[0] * 1.4)
+            self.assertGreater(large[1], small[1] * 1.4)
+        self.details_of(look)
+        self.assertEqual(self.settings.value("detailsSize").width(), 1500)
+
+    def test_save_and_copy(self):
+        window = self.open("CLANNAD")
+        said = []
+        window.covers.message.connect(lambda text, kind: said.append((text, kind)))
+        cover = covers.Cover(window.covers, 60, 80)
+        cover.show_image({"url": "https://t.vndb.org/a.png", "sexual": 0, "violence": 0}, name="Fate/stay night: 1")
+        target = self.temp / "my picture.png"
+        with mock.patch.object(covers.QFileDialog, "getSaveFileName", return_value=(str(target), "")) as ask:
+            action(cover.menu(), "Save picture as…").trigger()
+            self.assertEqual(os.path.basename(ask.call_args[0][2]), "Fate-stay night - 1.png")
+        self.wait(lambda: said)
+        self.assertEqual(target.read_bytes(), PNG)
+        action(cover.menu(), "Copy picture").trigger()
+        self.wait(lambda: len(said) == 2)
+        self.assertEqual(app.clipboard().image().width(), 4)
+        window.covers.save("https://t.vndb.org/a.png", str(self.temp / "missing" / "x.png"))
+        window.covers.save("https://t.vndb.org/broken.png", str(self.temp / "none.png"))
+        self.wait(lambda: len(said) == 4)
+        self.assertEqual([kind for _, kind in said], ["ok", "ok", "danger", "danger"])
+        self.assertFalse((self.temp / "none.png").exists())
+        with mock.patch.object(covers.QFileDialog, "getSaveFileName", return_value=("", "")):
+            action(cover.menu(), "Save picture as…").trigger()       # cancelled
+        self.assertEqual(len(said), 4)
+
+    def test_flagged_picture_can_be_shown_once(self):
+        window = self.open("CLANNAD")
+        for mode in (covers.BLUR, covers.COVER):
+            cover = covers.Cover(window.covers, 60, 80, mode)
+            cover.show_image({"url": "https://t.vndb.org/b.png", "sexual": 2, "violence": 0})
+            self.assertFalse(action(cover.menu(), "Save picture as…").isEnabled())
+            action(cover.menu(), "Show this picture").trigger()
+            self.assertFalse(cover._hidden() or cover._withheld())
+            self.assertTrue(action(cover.menu(), "Save picture as…").isEnabled())
+            cover.show_image({"url": "https://t.vndb.org/c.png", "sexual": 2, "violence": 0})
+            self.assertTrue(cover._hidden())             # the next one is covered again
+
+
+class ViewTests(GuiCase):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(lambda: (style.set_look(100, "system"), style.apply_theme(app)))
+
+    def test_sizes_and_colours(self):
+        window = self.open("CLANNAD")
+        self.wait_for_name()
+        normal = app.font().pointSizeF()
+        tile = window.result_list.itemWidget(window.result_list.item(0))
+        cover = tile.cover.width()
+        window.view_actions["text_size", 130].trigger()
+        window.view_actions["cover_size", "large"].trigger()
+        window.view_actions["colours", "dark"].trigger()
+        self.assertAlmostEqual(app.font().pointSizeF(), normal * 1.3, places=1)
+        self.assertGreater(tile.cover.width(), cover)
+        self.assertGreater(window.result_list.item(0).sizeHint().height(), tile.cover.height())
+        self.assertIs(style.theme(), style.DARK)
+        self.assertEqual(dialogs.Options.load(self.settings), window.options)
+        window._reset_sizes()
+        self.assertEqual((tile.cover.width(), window.options.colours), (cover, "dark"))
+        for _ in range(9):
+            window._step_view("text_size", dialogs.TEXT_SIZES, 1)    # stops at the largest
+        self.assertEqual(window.options.text_size, 150)
+
+    def test_ctrl_wheel_resizes_covers(self):
+        window = self.open("CLANNAD")
+        self.wait_for_name()
+        for modifier, expected in ((Qt.KeyboardModifier.NoModifier, "medium"),
+                                   (Qt.KeyboardModifier.ControlModifier, "large")):
+            app.sendEvent(window.result_list.viewport(), QWheelEvent(
+                QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, 120), Qt.MouseButton.NoButton, modifier,
+                Qt.ScrollPhase.NoScrollPhase, False))
+            self.assertEqual(window.options.cover_size, expected)
+
+
+class UtilityTests(GuiCase):
+    def test_genres_become_tags(self):
+        window = self.open("CLANNAD", "Kanon")
+        self.wait_for_name()
+        self.wait(lambda: window.genre_buttons)
+        self.assertEqual(list(window.genre_buttons), ["Romance", "Drama"])
+        self.click(window.genre_buttons["Drama"])
+        self.assertEqual(self.wait_for_name(), "[Key][040428][L5] Clannad (Drama)")
+        self.click(window.add_button)
+        self.wait_for_name()
+        self.assertEqual(list(window.genre_buttons), [])                 # nothing of the previous folder
+        self.go_to("CLANNAD")
+        self.wait(lambda: window.genre_buttons)
+        self.assertTrue(window.genre_buttons["Drama"].isChecked())
+
+    def test_own_flag_buttons(self):
+        window = self.open("CLANNAD")
+        self.wait_for_name()
+
+        def change(dialog):
+            dialog.own_flags.setText("Android, 18+, R&D")
+            return 1
+        with mock.patch.object(dialogs.OptionsDialog, "exec", change):
+            window.show_options()
+        self.assertEqual(list(window.flag_buttons)[-2:], ["Android", "R&D"])
+        self.click(window.flag_buttons["Android"])
+        self.assertEqual(self.wait_for_name(), "[Key][040428][L5] Clannad {Android}")
+
+    def test_vndb_id_finds_the_same_visual_novel_again(self):
+        window = self.open("[Someone][VNDB-v33] A name nobody can find")
+        self.assertEqual(self.wait_for_name(), "[Key][990604][L4] Kanon")
+        self.assertEqual(window.search_status.text(), "1 result for “v33”")
+
+    def test_release_line_and_folder_menu(self):
+        window = self.open("CLANNAD")
+        self.wait_for_name()
+        self.assertEqual(window.release_facts.text(), "Japanese")
+        with mock.patch.object(window_module.QDesktopServices, "openUrl") as show:
+            action(window.folder_menu("CLANNAD"), "Open folder").trigger()
+        self.assertEqual(Path(show.call_args[0][0].toLocalFile()), self.base / "CLANNAD")
+        action(window.folder_menu("CLANNAD"), "Copy name").trigger()
+        self.assertEqual(app.clipboard().text(), "CLANNAD")
+
+
 class OptionTests(GuiCase):
     def test_options_are_remembered_and_broken_ones_ignored(self):
         self.open()
-        chosen = dialogs.Options("cover", True, True, NameLayout(("title", "date")))
+        chosen = dialogs.Options("cover", True, True, NameLayout(("title", "date", "vndb")), ("Android",), 115, "large", "dark")
         chosen.save(self.settings)
         self.assertEqual(dialogs.Options.load(self.settings), chosen)
         self.settings.setValue("nameLayout", "date,rubbish")
         self.settings.setValue("coverMode", 7)
+        for key in ("textSize", "coverSize", "colours"):
+            self.settings.setValue(key, "rubbish")
         loaded = dialogs.Options.load(self.settings)
         self.assertEqual((loaded.layout, loaded.cover_mode), (NameLayout(), "blur"))
+        self.assertEqual((loaded.text_size, loaded.cover_size, loaded.colours), (100, "medium", "system"))
 
     def test_changing_the_format_empties_the_plan(self):
         window = self.open("CLANNAD")

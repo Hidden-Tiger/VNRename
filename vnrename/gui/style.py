@@ -1,7 +1,8 @@
-"""Colours and widget styles, for light and dark system themes."""
+"""Colours, sizes and widget styles, for light and dark themes."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
@@ -43,10 +44,24 @@ DARK = Theme(
 )
 
 _current = LIGHT
+_scale = 1.0                         # text size chosen by the user, 1.0 is normal
+_colours = "system"                  # or "light" or "dark", if the user chose one
+_normal_size = 0.0                   # the system's own text size, in points
 
 
 def theme() -> Theme:
     return _current
+
+
+def scaled(pixels: float) -> int:
+    """A size that grows and shrinks together with the text."""
+    return round(pixels * _scale)
+
+
+def set_look(text_size: int, colours: str) -> None:
+    """Text size in percent. Takes effect with the next ``apply_theme``."""
+    global _scale, _colours
+    _scale, _colours = text_size / 100, colours
 
 
 class AppStyle(QProxyStyle):
@@ -54,6 +69,11 @@ class AppStyle(QProxyStyle):
 
     def __init__(self) -> None:
         super().__init__("Fusion")
+
+    def pixelMetric(self, metric, option=None, widget=None) -> int:
+        if metric in (QStyle.PixelMetric.PM_IndicatorWidth, QStyle.PixelMetric.PM_IndicatorHeight):
+            return scaled(14)
+        return super().pixelMetric(metric, option, widget)
 
     def drawPrimitive(self, element, option, painter, widget=None) -> None:
         boxes = (QStyle.PrimitiveElement.PE_IndicatorCheckBox, QStyle.PrimitiveElement.PE_IndicatorItemViewItemCheck)
@@ -78,9 +98,13 @@ class AppStyle(QProxyStyle):
 
 
 def apply_theme(app: QApplication) -> None:
-    """Follow the system's light or dark setting."""
-    global _current
-    dark = app.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    """Use the chosen colours and text size; by default, the colours follow the system."""
+    global _current, _normal_size
+    _normal_size = _normal_size or app.font().pointSizeF()
+    font = app.font()
+    font.setPointSizeF(_normal_size * _scale)
+    app.setFont(font)
+    dark = _colours == "dark" or (_colours == "system" and app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
     _current = t = DARK if dark else LIGHT
     palette = QPalette()
     role = QPalette.ColorRole
@@ -94,7 +118,8 @@ def apply_theme(app: QApplication) -> None:
     for r in (role.Text, role.WindowText, role.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, r, QColor(t.dim))
     app.setPalette(palette)
-    app.setStyleSheet(_STYLE.format(**vars(t)))
+    # Two-digit sizes hold text, so they follow it. Borders and gaps stay as they are.
+    app.setStyleSheet(re.sub(r"\b(\d\d)px", lambda m: f"{scaled(int(m[1]))}px", _STYLE.format(**vars(t))))
 
 
 _STYLE = """
@@ -111,6 +136,16 @@ QLabel#step {{ background: {accent}; color: {on_accent}; border-radius: 11px; fo
 QLabel#stepIdle {{ background: transparent; color: {dim}; border: 1px solid {border}; border-radius: 11px; }}
 QLabel#heading {{ font-weight: 600; }}
 QLabel#dim {{ color: {dim}; }}
+QLabel#genre {{ background: {selected}; color: {text}; border-radius: 7px; padding: 2px 9px; }}
+QLabel#theme {{ background: transparent; color: {dim}; border: 1px solid {border}; border-radius: 7px;
+    padding: 1px 8px; }}
+QFrame#line {{ background: {border}; border: 0; max-height: 1px; min-height: 1px; }}
+
+QMenu {{ background: {panel}; color: {text}; border: 1px solid {border}; padding: 4px; }}
+QMenu::item {{ padding: 5px 24px; border-radius: 4px; }}
+QMenu::item:selected {{ background: {selected}; }}
+QMenu::item:disabled {{ color: {dim}; }}
+QMenu::separator {{ height: 1px; background: {border}; margin: 4px 8px; }}
 
 QLineEdit, QComboBox {{
     background: {field}; color: {text}; border: 1px solid {border}; border-radius: 5px;
@@ -133,6 +168,7 @@ QPushButton:disabled {{ color: {dim}; background: {window}; }}
 QPushButton#primary {{ background: {accent}; color: {on_accent}; border-color: {accent}; font-weight: 600; }}
 QPushButton#primary:focus {{ border-color: {text}; }}
 QPushButton#primary:disabled {{ background: {window}; color: {dim}; border-color: {border}; font-weight: 400; }}
+QPushButton::menu-indicator {{ image: none; width: 0; }}
 QPushButton#toggle {{ min-height: 24px; padding: 0 9px; border-radius: 12px; }}
 QPushButton#toggle:focus {{ padding: 0 8px; }}
 QPushButton#toggle:checked {{ background: {selected}; border-color: {accent}; }}

@@ -4,16 +4,17 @@ from __future__ import annotations
 
 from html import escape
 
-from PyQt6.QtCore import QPointF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, QPointF, QRect, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QComboBox, QFrame, QHBoxLayout, QLabel, QLayout, QListWidget, QListWidgetItem, QPushButton, QSizePolicy,
+    QVBoxLayout, QWidget,
 )
 
 from ..naming import NameLayout, NameParts
 from ..vndb import Candidate
 from .covers import Cover, CoverLoader
-from .style import theme
+from .style import scaled, theme
 
 
 def button(text: str, action, name: str = "", tip: str = "") -> QPushButton:
@@ -32,6 +33,79 @@ def label(text: str = "", name: str = "", wrap: bool = False) -> QLabel:
     result.setTextFormat(Qt.TextFormat.PlainText)
     result.setWordWrap(wrap)
     return result
+
+
+class FlowLayout(QLayout):
+    """Puts widgets next to each other and starts a new line when one is full."""
+
+    def __init__(self, parent: QWidget | None = None, gap: int = 5) -> None:
+        super().__init__(parent)
+        self.setContentsMargins(0, 0, 0, 0)
+        self._gap, self._items = gap, []
+
+    def addItem(self, item) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def clear(self) -> None:
+        while self._items:
+            widget = self.takeAt(0).widget()
+            widget.hide()
+            widget.deleteLater()
+        self.invalidate()
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._arrange(QRect(0, 0, width, 0), move=False)
+
+    def setGeometry(self, area: QRect) -> None:
+        super().setGeometry(area)
+        self._arrange(area, move=True)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        return size
+
+    def _arrange(self, area: QRect, move: bool) -> int:
+        x = y = line = 0
+        for item in self._items:
+            if item.isEmpty():                           # hidden
+                continue
+            size = item.sizeHint()
+            if x and x + size.width() > area.width():
+                x, y, line = 0, y + line + self._gap, 0
+            if move:
+                item.setGeometry(QRect(area.topLeft() + QPoint(x, y), size))
+            x, line = x + size.width() + self._gap, max(line, size.height())
+        return y + line
+
+
+def flow(gap: int = 5) -> tuple[QWidget, FlowLayout]:
+    """A widget whose contents wrap."""
+    holder = QWidget()
+    layout = FlowLayout(holder, gap)
+    policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+    policy.setHeightForWidth(True)
+    holder.setSizePolicy(policy)
+    return holder, layout
 
 
 class ElidedLabel(QLabel):
@@ -77,11 +151,15 @@ class StepHeading(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         self._number = label(str(number), "step")
-        self._number.setFixedSize(22, 22)
+        self.fit()
         self._number.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row.addWidget(self._number)
         row.addWidget(label(text, "heading"))
         row.addStretch()
+
+    def fit(self) -> None:
+        """Follow the text size. The style rounds the corners at 11 of 22 pixels."""
+        self._number.setFixedSize(2 * scaled(11), 2 * scaled(11))
 
     def set_active(self, active: bool) -> None:
         self._number.setObjectName("step" if active else "stepIdle")
@@ -95,7 +173,7 @@ def coloured_name(parts: NameParts, layout: NameLayout) -> str:
     """The new name as HTML, each part in its own colour."""
     t = theme()
     colours = {"producer": t.producer, "date": t.date, "length": t.length, "title": t.text,
-               "flags": t.flags, "tags": t.tags}
+               "flags": t.flags, "tags": t.tags, "vndb": t.dim}
     html = ""
     for kind, text in parts.segments(layout):
         safe = escape(text).replace("]", "]&#8203;")     # allows a line break after a bracket
@@ -154,16 +232,19 @@ def match_text(score: float) -> tuple[str, str]:
     return f"Weak match, {score:.0%}", t.danger
 
 
+COVER_SIZES = {"small": (44, 62), "medium": (62, 88), "large": (100, 142), "huge": (150, 213)}
+
+
 class ResultTile(QWidget):
     """One search result."""
 
     details = pyqtSignal(object)
-    HEIGHT = 104
 
-    def __init__(self, candidate: Candidate, loader: CoverLoader, cover_mode: str) -> None:
+    def __init__(self, candidate: Candidate, loader: CoverLoader, cover_mode: str, cover_size: str) -> None:
         super().__init__()
-        self.cover = Cover(loader, 62, 88, cover_mode)
-        self.cover.show_image(candidate.vn.get("image"))
+        self.cover = Cover(loader, *COVER_SIZES[cover_size], cover_mode)
+        self.cover.show_image(candidate.vn.get("image"), name=candidate.title)
+        self._score = candidate.score
         text = QVBoxLayout()
         text.setSpacing(2)
         text.addStretch()
@@ -179,11 +260,9 @@ class ResultTile(QWidget):
         facts.setText(f"{candidate.developer or 'Unknown developer'}, {candidate.vn.get('released') or 'no date'}")
         text.addWidget(facts)
         row = QHBoxLayout()
-        words, colour = match_text(candidate.score)
-        match = label(words)
-        match.setStyleSheet(f"color: {colour}")
-        row.addWidget(match)
-        row.addStretch()
+        self._match = ElidedLabel()
+        self.refresh_colours()
+        row.addWidget(self._match, 1)
         row.addWidget(button("Details", lambda: self.details.emit(candidate), "link"))
         text.addLayout(row)
         text.addStretch()
@@ -193,8 +272,14 @@ class ResultTile(QWidget):
         layout.addWidget(self.cover)
         layout.addLayout(text, 1)
 
+    def refresh_colours(self) -> None:
+        words, colour = match_text(self._score)
+        self._match.setText(words)
+        self._match.setStyleSheet(f"color: {colour}")
+
     def sizeHint(self) -> QSize:
-        return QSize(200, self.HEIGHT)
+        lines = 5 * self.fontMetrics().height() + 10
+        return QSize(200, max(self.cover.height(), lines) + 16)
 
 
 # ----------------------------------------------------------------- notices
@@ -233,7 +318,7 @@ class Notice(QFrame):
 # ------------------------------------------------------------- name layout
 
 PART_NAMES = {"producer": "Producer", "date": "Release date", "length": "Length",
-              "title": "Title", "flags": "Flags", "tags": "Tags"}
+              "title": "Title", "flags": "Flags", "tags": "Tags", "vndb": "VNDB ID, such as [VNDB-v4]"}
 
 
 class LayoutEditor(QListWidget):
@@ -248,7 +333,7 @@ class LayoutEditor(QListWidget):
         self.set_layout(layout)
         self.itemChanged.connect(lambda _: self.changed.emit())
         self.model().rowsMoved.connect(lambda *_: self.changed.emit())
-        self.setFixedHeight(6 * 30 + 10)
+        self.setFixedHeight(len(PART_NAMES) * scaled(30) + 10)
 
     def set_layout(self, layout: NameLayout) -> None:
         self.blockSignals(True)
@@ -256,7 +341,7 @@ class LayoutEditor(QListWidget):
         for kind in (*layout.parts, *(k for k in PART_NAMES if k not in layout.parts)):
             item = QListWidgetItem(PART_NAMES[kind])
             item.setData(Qt.ItemDataRole.UserRole, kind)
-            item.setSizeHint(QSize(100, 28))
+            item.setSizeHint(QSize(100, scaled(28)))
             if kind == "title":                          # always needed, so it can't be unticked
                 item.setText("Title (always included)")
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)

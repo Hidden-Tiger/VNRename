@@ -50,10 +50,11 @@ Japanese titles, the terminal font must contain Japanese characters. On Linux,
 the graphical version may need system packages; on Ubuntu:
 `sudo apt install libegl1 libxkbcommon0 libxcb-cursor0`.
 
-### Build the .exe
+### Build the .exe files
 
-`VNRename.exe` is the graphical version in a single file. It runs on 64-bit
-Windows 10 and 11 without Python. To build it on Windows, in the project folder:
+`VNRename.exe` is the graphical version and `VNRename-CLI.exe` the terminal
+version, each in a single file. They run on 64-bit Windows 10 and 11 without
+Python. To build them on Windows, in the project folder:
 
 ```powershell
 py -m venv .venv
@@ -61,16 +62,18 @@ py -m venv .venv
 .venv\Scripts\python -m PyInstaller --noconfirm packaging\VNRename.spec
 ```
 
-The result is `dist\VNRename.exe`, about 24 MB. PyInstaller builds for the
-system it runs on, so this has to be done on Windows. The version number comes
-from `vnrename\__init__.py`.
+Both files end up in `dist`. PyInstaller builds for the system it runs on, so
+this has to be done on Windows. The version number comes from
+`vnrename\__init__.py`.
 
-The file is not signed. Windows SmartScreen may therefore say it protected your
-PC: *More info*, then *Run anyway*. The file unpacks itself to a temporary folder
-at each start, so it needs a moment longer than the script.
+The files are not signed. Windows SmartScreen may therefore say it protected your
+PC: *More info*, then *Run anyway*. They unpack themselves to a temporary folder
+at each start, so they need a moment longer than the scripts. The terminal
+version takes the options listed below, for example
+`VNRename-CLI.exe "D:\Visual Novels" --dry-run`.
 
 PyQt6 is licensed under the GPL (version 3) unless you buy a commercial licence.
-If you give the .exe to others, the GPL's terms apply to it, including access to
+If you give `VNRename.exe` to others, the GPL's terms apply to it, including access to
 the source code.
 
 ## Using the graphical version
@@ -82,20 +85,37 @@ to right:
    looked at yet, a filled tick means in the plan, a dash means skipped.
 2. **Pick the visual novel.** VNDB is searched automatically, and a strong, clear
    match is picked for you. Otherwise pick one, or search for another title or a
-   VNDB ID such as `v4`. *Details* shows a large cover and related titles.
-3. **Check the new name.** Change anything in the fields, then use *Add to plan*
+   VNDB ID such as `v4`. *Details* helps to tell similar titles apart.
+3. **Check the new name.** Change anything in the fields. The line below the
+   release tells its language, platform, age rating and voices. The buttons add
+   flags, and the genres below *Tags* add tags. Then use *Add to plan*
    (Ctrl+Enter). The next folder opens by itself.
 4. **Review and rename.** Shows the whole plan. Untick what you want to leave
    out. Only the *Rename* button here changes anything.
 
 *History and undo* brings old names back, the newest session first. F5 reads the
-library again.
+library again. Right-click a folder to open it or copy its name.
+
+**Details** shows rating, length, languages, platforms, genres, story, related
+titles and screenshots. Text and pictures grow with the window. *Previous* and
+*Next* (Alt+Left, Alt+Right) go through the search results, the arrow keys
+through the pictures. Spoilers are left out.
+
+**Pictures**: right-click any cover or screenshot to save it in full size, copy
+it, or open it in the browser. A flagged picture can be shown once from there.
+
+**Sizes and colours**: the *View* menu sets the text size, the cover size, and
+light or dark colours. Ctrl and + or - changes the text size, Ctrl+0 resets both
+sizes, and Ctrl with the mouse wheel over the results changes the cover size.
 
 Under *Options* you can set:
 
 - the order of the parts of a name, and which parts to leave out
+- the VNDB ID as an extra part, such as `[VNDB-v4]`. It is off by default. A
+  folder with an ID is found again without a search by title.
 - original instead of romanised titles
-- whether covers that VNDB flags as sexual or violent are blurred, hidden or shown
+- your own flag buttons
+- whether pictures that VNDB flags as sexual or violent are blurred, hidden or shown
 - whether each renamed folder gets a link to its VNDB page (`VN Shortcut.url`).
   This is off by default.
 
@@ -135,10 +155,18 @@ At the end you see the whole plan. **Only typing `yes` there renames anything.**
 | `[Producer]` | Developer of the chosen release. With several, the one already in the folder name is preferred. |
 | `[YYMMDD]` | Release date, or `Unknown` if VNDB has no full date |
 | `[L1]` to `[L5]` | Length, from very short to very long. Omitted if unknown. |
-| `{18+}` | Your own flags. Flags already in the name are kept. |
+| `{Flags}` | Anything you like. Flags already in the name are kept. |
+| `{18+}` | Adult content |
+| `{EN}` / `{MTL}` | Playable in English / the translation is machine-made |
+| `{Uncensored}` | Without mosaics |
+| `{ISO}` | Disc images or an installer, not ready to play. Never added automatically. |
 | `{♫}` | A soundtrack was found in the folder name, release title or file names |
 | `{★}` | A fandisc was found in the file names, or the old name said `+ Fandisc` |
 | `(Romance)` | Your own tags. Kept if the folder already follows this format. |
+
+`18+`, `EN`, `MTL` and `Uncensored` are added automatically if the old name says so
+in brackets, for example `[English]` or `(uncensored)`. VNDB's own data never adds
+them, because it doesn't know which edition is in your folder.
 
 The release date is that of the first official, complete release in the original
 language. If the old name contains the date of another release, that release is
@@ -149,6 +177,7 @@ used instead.
 - The programs only ever rename a folder in place. They have no code that deletes,
   moves, copies or merges your folders. They write nothing inside them, except
   the VNDB link if you turn it on, which never replaces an existing file.
+  Pictures are saved only where you choose to.
 - Nothing changes before the final confirmation. Closing the program before that
   changes nothing.
 - An existing file or folder is never overwritten. Every rename is checked when
@@ -191,13 +220,15 @@ folder. Deleting the history removes the ability to undo.
 | `main_CLI.py` | The terminal version: which question comes next |
 | `vnrename/naming.py` | Reads old names, detects flags, composes and checks new names |
 | `vnrename/vndb.py` | Searches VNDB, ranks results, picks a release, loads the next folder ahead |
+| `vnrename/facts.py` | Turns VNDB's codes, tags and markup into words |
 | `vnrename/renamer.py` | Lists, renames, records and undoes. The only module that changes the disk. |
 | `vnrename/ui.py` | Terminal: draws tables, panels and prompts |
 | `vnrename/ui_text.py` | Wording shared by both versions |
 | `vnrename/gui/window.py` | The main window and its four steps |
-| `vnrename/gui/dialogs.py` | Review, history, options and details |
-| `vnrename/gui/widgets.py`, `covers.py`, `style.py` | Building blocks, loading and showing covers, light and dark colours |
-| `packaging/` | The recipe for `VNRename.exe`, and the script that draws its icon |
+| `vnrename/gui/details.py` | The details window |
+| `vnrename/gui/dialogs.py` | Review, history and options |
+| `vnrename/gui/widgets.py`, `covers.py`, `style.py` | Building blocks, loading and showing covers, sizes and colours |
+| `packaging/` | The recipe for the .exe files, and the script that draws its icon |
 | `tests/` | Tests, with a local stand-in for VNDB |
 
 Run the tests with `python -m unittest`. They use temporary folders only and

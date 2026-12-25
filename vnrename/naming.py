@@ -17,6 +17,7 @@ UNKNOWN_DATE = "Unknown"
 
 FANDISC = "★"  # a fandisc is included in the folder
 OST = "♫"      # the soundtrack is included in the folder
+ADULT, ENGLISH, MACHINE, UNCENSORED, IMAGE = "18+", "EN", "MTL", "Uncensored", "ISO"
 # Versions before 2.1 used this for "there is a fandisc, but it is not here".
 # That says something about the collection, not the folder, and went out of date.
 RETIRED_FLAG = "☆"
@@ -49,14 +50,50 @@ _RESERVED = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$", re.I
 _OST = re.compile(r"(?<![a-z])ost(?![a-z])|soundtrack|サウンドトラック|♫", re.IGNORECASE)
 _FANDISC = re.compile(r"fan[ _-]?dis[ck]|ファンディスク", re.IGNORECASE)
 
+# Notes such as "[English]" or "(uncensored)" in an old name, and the flag they
+# mean. Only notes count, never the title: "English" may be part of that.
+_NOTES = {
+    ADULT: re.compile(r"(?<!\d)18\s*\+|(?<![a-z])r-?18(?!\d)|18禁", re.IGNORECASE),
+    ENGLISH: re.compile(r"(?<![a-z])(?:en|eng|english)(?![a-z])", re.IGNORECASE),
+    MACHINE: re.compile(r"(?<![a-z])mtl(?![a-z])|machine[ -]?translat(?:ed|ion)", re.IGNORECASE),
+    UNCENSORED: re.compile(r"(?<![a-z])(?:uncensored|decensored|uncen)(?![a-z])|無修正", re.IGNORECASE),
+}
+# Words that add nothing once the flag itself is in the name.
+_FILLER = re.compile(r"(?<![a-z])(?:fan|patch|patched|translation|translated|version|ver|edition|included|with|and)"
+                     r"(?![a-z])", re.IGNORECASE)
+
+
+def _without_notes(text: str, flags) -> str:
+    """What is left of a text once the notes these flags stand for are taken out."""
+    for flag in flags:
+        text = _FLAG_WORDS[flag].sub("", text)
+    return text
+
+
+def _says_nothing(rest: str) -> bool:
+    return not re.search(r"\w", _FILLER.sub("", rest))
+
+
+def _is_note(text: str) -> bool:
+    """True for "English patch" or "Uncensored v1.2", which are not producers."""
+    rest = _without_notes(text, _FLAG_WORDS)
+    return rest != text and _says_nothing(re.sub(r"(?<!\w)v?\d[\d.]*(?!\w)", "", rest))
+
+
+_FLAG_WORDS = {**_NOTES, OST: _OST, FANDISC: _FANDISC}
+
+# "[VNDB-v4]" is an optional part. Plain "[v4]" would look like a version number.
+_VN_ID = re.compile(r"\[VNDB-(v\d+)\]", re.IGNORECASE)
+
 
 # ------------------------------------------------------------------ layout
 
-PART_KINDS = ("producer", "date", "length", "title", "flags", "tags")
-_BRACKETED = ("producer", "date", "length")
+STANDARD_PARTS = ("producer", "date", "length", "title", "flags", "tags")
+PART_KINDS = (*STANDARD_PARTS, "vndb")                   # the last one only if the user adds it
+_BRACKETED = ("producer", "date", "length", "vndb")
 _PART_PATTERNS = {
     "producer": r"\[[^\[\]]+\]", "date": r"\[(?:\d{6}|Unknown)\]", "length": r"\[L\d\]",
-    "title": r"\S.*?", "flags": r"\{[^{}]*\}", "tags": r"\([^()]*\)",
+    "vndb": r"\[VNDB-v\d+\]", "title": r"\S.*?", "flags": r"\{[^{}]*\}", "tags": r"\([^()]*\)",
 }
 
 
@@ -64,7 +101,7 @@ _PART_PATTERNS = {
 class NameLayout:
     """Which parts a folder name has, and in which order. A title is required."""
 
-    parts: tuple[str, ...] = PART_KINDS
+    parts: tuple[str, ...] = STANDARD_PARTS
 
     def __post_init__(self) -> None:
         if "title" not in self.parts or len(set(self.parts)) != len(self.parts) or set(self.parts) - set(PART_KINDS):
@@ -76,7 +113,7 @@ class NameLayout:
 
     def matches(self, name: str) -> bool:
         """True if the name already follows this layout."""
-        required = [k for k in self.parts if k in ("producer", "date")]
+        required = [k for k in self.parts if k in ("producer", "date", "vndb")]
         if not required:
             return False                                 # any name would match
         pattern, previous = "", None
@@ -104,6 +141,7 @@ class ParsedFolder:
     tags: list[str] = field(default_factory=list)
     leftovers: list[str] = field(default_factory=list)  # text the new name will not contain
     formatted: bool = False
+    vn_id: str = ""                                     # only from a name with "[VNDB-v4]"
 
 
 def is_date(text: str) -> bool:
@@ -132,6 +170,8 @@ def parse_folder(name: str, layout: NameLayout = DEFAULT_LAYOUT) -> ParsedFolder
     old_gui = not formatted and bool(_OLD_GUI.match(name))
     ours = formatted or old_gui
     parsed = ParsedFolder(name=name, title="", formatted=formatted)
+    if found := _VN_ID.search(name):
+        parsed.vn_id = found[1].lower()
 
     for segment in (s.strip() for s in re.findall(r"\[(.*?)\]", name)):
         compact = re.sub(r"[-./]", "", segment)
@@ -139,9 +179,10 @@ def parse_folder(name: str, layout: NameLayout = DEFAULT_LAYOUT) -> ParsedFolder
             compact = compact[2:]                      # 2004-04-28 -> 040428
         if not parsed.date and is_date(compact):
             parsed.date = compact
-        elif not segment or re.fullmatch(r"L\d", segment) or segment.lower().startswith("unknown"):
+        elif not segment or re.fullmatch(r"L\d|VNDB-v\d+", segment, re.IGNORECASE) or segment.lower().startswith("unknown"):
             continue
-        elif not parsed.producer and len(segment) >= 2 and not _NOT_A_PRODUCER.match(segment):
+        elif not parsed.producer and len(segment) >= 2 and not (
+                _NOT_A_PRODUCER.match(segment) or _is_note(segment)):
             parsed.producer = segment
         else:
             parsed.leftovers.append(segment)
@@ -218,11 +259,24 @@ def detect_fandisc(path: str, leftovers: list[str]) -> bool:
 def merge_flags(parsed: ParsedFolder, path: str, release_title: str = "") -> list[str]:
     """Keep the folder's own flags and add the ones detected automatically."""
     flags = list(parsed.flags)
+    for flag, pattern in _NOTES.items():
+        if flag not in flags and any(pattern.search(text) for text in parsed.leftovers):
+            flags.append(flag)
     if FANDISC not in flags and detect_fandisc(path, parsed.leftovers):
         flags.append(FANDISC)
     if OST not in flags and detect_ost(path, parsed.name, release_title):
         flags.append(OST)
     return flags
+
+
+def dropped_notes(parsed: ParsedFolder, flags: tuple[str, ...]) -> list[str]:
+    """Text from the old name that the new one loses, not counting what became a flag."""
+    lost = []
+    for text in parsed.leftovers:
+        rest = _without_notes(text, [f for f in flags if f in _FLAG_WORDS])
+        if rest == text or not _says_nothing(rest):
+            lost.append(text)
+    return lost
 
 
 # -------------------------------------------------------------- new names
@@ -256,6 +310,7 @@ class NameParts:
     title: str
     flags: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
+    vn_id: str = ""
 
     def _segments(self, title: str, layout: NameLayout) -> list[tuple[str, str]]:
         # Brackets inside a field would be misread the next time the name is parsed.
@@ -268,6 +323,7 @@ class NameParts:
             "producer": f"[{plain(self.producer, '[]') or UNKNOWN_PRODUCER}]",
             "date": f"[{self.date if is_date(self.date) else UNKNOWN_DATE}]",
             "length": f"[L{self.length}]" if self.length else "",
+            "vndb": f"[VNDB-{self.vn_id}]" if self.vn_id else "",
             "title": title,
             "flags": f"{{{flags}}}" if flags else "",
             "tags": f"({tags})" if tags else "",

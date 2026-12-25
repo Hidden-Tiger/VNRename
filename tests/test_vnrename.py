@@ -106,6 +106,31 @@ class FlagTests(TempCase):
         self.assertEqual(self.flags("C Fandisc"), [])        # this one is the fandisc
         self.assertEqual(self.flags("D {★}", "fandisc.iso"), ["★"])
 
+    def test_notes_in_the_name_become_flags(self):
+        for name, expected in (("A [English] (uncensored)", ["EN", "Uncensored"]), ("B (R18) [MTL]", ["18+", "MTL"]),
+                               ("C (Kenneth) [Eng Patch]", ["EN"]), ("English Lessons", []), ("D (2018)", [])):
+            with self.subTest(name=name):
+                self.assertEqual(self.flags(name), expected)
+
+    def test_only_lost_notes_are_reported(self):
+        parsed = parse_folder("A [English Patch] (iso+mds) + Soundtrack")
+        self.assertEqual(naming.dropped_notes(parsed, ("EN", "♫")), ["iso+mds"])
+        self.assertEqual(naming.dropped_notes(parsed, ()), ["English Patch", "iso+mds", "Soundtrack"])
+        self.assertEqual(naming.dropped_notes(parse_folder("A [English v2]"), ("EN",)), ["English v2"])
+
+    def test_vndb_id_in_the_name(self):
+        layout = naming.NameLayout((*naming.STANDARD_PARTS, "vndb"))
+        parts = NameParts("Key", "040428", 5, "Clannad", ("18+",), vn_id="v4")
+        name = parts.build(layout)
+        self.assertEqual(name, "[Key][040428][L5] Clannad {18+} [VNDB-v4]")
+        self.assertEqual(parts.build(), "[Key][040428][L5] Clannad {18+}")
+        self.assertTrue(layout.matches(name))
+        self.assertFalse(layout.matches(parts.build()))   # so existing folders are offered again
+        for known in (layout, naming.DEFAULT_LAYOUT):
+            p = parse_folder(name, known)
+            self.assertEqual((p.vn_id, p.title, p.leftovers), ("v4", "Clannad", []))
+        self.assertEqual(parse_folder("Clannad [v4]").vn_id, "")  # a version number
+
     def test_retired_flag_is_left_out_visibly(self):
         p = parse_folder("[Key][040428][L5] Clannad {18+, ☆}")
         self.assertEqual((p.flags, p.leftovers), (["18+"], ["☆"]))

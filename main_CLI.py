@@ -429,7 +429,7 @@ def interactive(history: History, dry_run: bool) -> None:
 
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="main_CLI.py", description="Rename visual novel folders using data from VNDB. "
+        prog="VNRename-CLI.exe" if getattr(sys, "frozen", False) else "main_CLI.py", description="Rename visual novel folders using data from VNDB. "
         "Nothing is renamed until you confirm the full list.")
     parser.add_argument("folder", nargs="?", help="folder that contains your visual novel folders "
                         "(you are asked for it if left out)")
@@ -467,5 +467,20 @@ def main(argv: list[str] | None = None) -> int:
         return 130
 
 
+def opened_by_double_click() -> bool:
+    """True if the .exe has a console window of its own, which closes with the program."""
+    if not getattr(sys, "frozen", False) or os.name != "nt":
+        return False
+    import ctypes
+    # The .exe itself takes two processes; a shell would make it three.
+    return ctypes.windll.kernel32.GetConsoleProcessList((ctypes.c_uint32 * 8)(), 8) <= 2
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    if opened_by_double_click():
+        try:
+            input("\nPress Enter to close this window.")
+        except (KeyboardInterrupt, EOFError):
+            pass
+    sys.exit(code)
