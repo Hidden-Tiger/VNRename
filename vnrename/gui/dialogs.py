@@ -165,7 +165,7 @@ class ReviewDialog(QDialog):
         column.setSpacing(10)
         self.heading = label("", "heading")
         column.addWidget(self.heading)
-        self.note = label("Nothing has been renamed yet. Untick a folder to leave it as it is.", "dim", wrap=True)
+        self.note = label("Nothing has been renamed yet. Uncheck a folder to leave it as it is.", "dim", wrap=True)
         column.addWidget(self.note)
 
         self.table = QTableWidget(len(plan), 3)
@@ -207,7 +207,7 @@ class ReviewDialog(QDialog):
         if self.finished_run:
             return
         number = len(self.chosen())
-        self.heading.setText(f"{count(number, 'folder')} will be renamed" if number else "No folder is ticked")
+        self.heading.setText(f"{count(number, 'folder')} will be renamed" if number else "No folder is checked")
         self.run_button.setText(f"Rename {count(number, 'folder')}")
         self.run_button.setEnabled(number > 0)
 

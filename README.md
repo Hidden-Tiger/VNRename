@@ -90,7 +90,7 @@ to right:
    release tells its language, platform, age rating and voices. The buttons add
    flags, and the genres below *Tags* add tags. Then use *Add to plan*
    (Ctrl+Enter). The next folder opens by itself.
-4. **Review and rename.** Shows the whole plan. Untick what you want to leave
+4. **Review and rename.** Shows the whole plan. Uncheck what you want to leave
    out. Only the *Rename* button here changes anything.
 
 *History and undo* brings old names back, the newest session first. F5 reads the
