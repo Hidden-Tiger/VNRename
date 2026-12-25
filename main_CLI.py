@@ -1,524 +1,471 @@
+"""VNRename: rename visual novel folders using data from VNDB.
+
+Run ``python main_CLI.py`` and follow the prompts, or see README.md.
+
+This file holds the conversation with the user. The rest lives in vnrename/:
+    naming.py    reads old folder names and composes new ones
+    vndb.py      searches VNDB and ranks the results
+    renamer.py   performs, records and undoes renames (nothing else touches the disk)
+    ui.py        draws the interface
+"""
+
+from __future__ import annotations
+
+import argparse
 import os
-import re
-import requests
-from datetime import datetime
-import difflib
+import shlex
+import sys
+from dataclasses import dataclass, field, replace
+
+try:
+    from vnrename import __version__, ui
+except ModuleNotFoundError as missing:
+    if missing.name not in ("requests", "rich"):
+        raise
+    sys.exit(f"The package '{missing.name}' is not installed. Install what VNRename needs with:\n"
+             f"    {sys.executable} -m pip install -r requirements-cli.txt")
+
+from vnrename.naming import (
+    UNKNOWN_DATE, NameParts, ParsedFolder, is_date, merge_flags, parse_folder, split_list,
+)
+from vnrename.renamer import (
+    History, PlannedRename, RenameError, folder_problem, folder_warning, list_folders,
+    long_path_warning, plan_problem,
+)
+from vnrename.vndb import Candidate, SearchResult, VndbClient, VndbError, parts_from
+
+# Enter accepts the first result only if it fits this well and beats the runner-up.
+CONFIDENT, CLEAR_LEAD = 0.85, 0.05
 
 
-def parse_bracket_info(folder_name):
-    """
-    Extracts expected release date and expected producer from the folder name’s bracketed segments.
-
-    For each bracketed segment found:
-      - If the segment consists of exactly 6 digits and represents a plausible YYMMDD date,
-        it is assumed to be the release date.
-      - Otherwise, if the segment contains alphanumeric characters with a minimum length of 3,
-        it is assumed to be the producer.
-      - Pure-digit segments longer than 6 digits are ignored.
-
-    Returns a tuple: (expected_date, expected_producer).
-    """
-    matches = re.findall(r'\[(.*?)\]', folder_name)
-    expected_date = ""
-    expected_producer = ""
-    for segment in matches:
-        segment = segment.strip()
-        if segment.isdigit() and len(segment) == 6:
-            mm = int(segment[2:4])
-            dd = int(segment[4:6])
-            if 1 <= mm <= 12 and 1 <= dd <= 31:
-                expected_date = segment
-        elif len(segment) >= 3:
-            if not (segment.isdigit() and len(segment) > 6):
-                if not expected_producer:
-                    expected_producer = segment
-    return expected_date, expected_producer
+class Finish(Exception):
+    """The user wants to stop reviewing and go to the final list."""
 
 
-def parse_folder_name(folder_name):
-    """
-    Extracts the main title from the folder name by removing any content in square brackets,
-    parentheses, and curly braces.
-
-    Returns a dictionary with the extracted title.
-    """
-    cleaned = re.sub(r'\[.*?\]', '', folder_name)
-    cleaned = re.sub(r'\(.*?\)', '', cleaned)
-    cleaned = re.sub(r'\{.*?\}', '', cleaned)
-    cleaned = cleaned.strip()
-    if "+" in cleaned:
-        parts = cleaned.split("+", 1)
-        title = parts[0].strip()
-        return {"title": title, "release": ""}
-    return {"title": cleaned, "release": ""}
+class Back(Exception):
+    """The user wants to return to the previous folder."""
 
 
-def get_vn_candidates(search_query, expected_date="", expected_producer=""):
-    """
-    Searches the VNDB API for visual novel entries matching the search_query.
+@dataclass
+class Review:
+    """State of one pass through a library."""
 
-    Sends a POST request to /kana/vn with fields:
-      id, title, released, developers.name, olang, length.
-    For each candidate, computes a composite confidence score based on:
-      - Title similarity,
-      - Similarity between the expected release date and candidate’s release date,
-      - Similarity between the expected producer and the candidate’s producer.
-    If an expected value is missing, a neutral value (0.5) is used.
-
-    Returns up to three tuples: (candidate_dict, composite_confidence).
-    """
-    url = "https://api.vndb.org/kana/vn"
-    headers = {"Content-Type": "application/json"}
-    payload = {
-        "filters": ["search", "=", search_query],
-        "fields": "id,title,released,developers.name,olang,length"
-    }
-
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=10)
-        response.raise_for_status()
-    except requests.HTTPError as http_err:
-        print(f"HTTP error during VN search for '{search_query}': {response.status_code} {response.text}")
-        return []
-    except Exception as err:
-        print(f"Error during VN search for '{search_query}': {err}")
-        return []
-
-    try:
-        data = response.json()
-    except Exception as err:
-        print(f"Error parsing JSON for VN search '{search_query}': {err}")
-        return []
-
-    if "results" in data and isinstance(data["results"], list):
-        candidates = data["results"]
-    else:
-        candidates = []
-
-    if not candidates:
-        return []
-
-    candidates_with_conf = []
-    for candidate in candidates:
-        candidate_title = candidate.get("title", "")
-        title_conf = difflib.SequenceMatcher(None, search_query.lower(), candidate_title.lower()).ratio()
-        candidate_release = candidate.get("released", "")
-        candidate_date = format_release_date(candidate_release) if candidate_release else ""
-        if expected_date and candidate_date:
-            date_conf = difflib.SequenceMatcher(None, expected_date, candidate_date).ratio()
-        else:
-            date_conf = 0.5
-        devs = candidate.get("developers", [])
-        if devs and isinstance(devs, list) and len(devs) > 0:
-            candidate_dev = devs[0]
-            if isinstance(candidate_dev, dict):
-                candidate_producer = candidate_dev.get("name", "")
-            else:
-                candidate_producer = candidate_dev
-        else:
-            candidate_producer = ""
-        if expected_producer and candidate_producer:
-            prod_conf = difflib.SequenceMatcher(None, expected_producer.lower(), candidate_producer.lower()).ratio()
-        else:
-            prod_conf = 0.5
-        composite_conf = (title_conf + date_conf + prod_conf) / 3
-        candidates_with_conf.append((candidate, composite_conf))
-
-    candidates_with_conf.sort(key=lambda x: x[1], reverse=True)
-    return candidates_with_conf[:3]
+    base: str
+    client: VndbClient
+    planned: dict[str, PlannedRename] = field(default_factory=dict)  # keyed by old name
 
 
-def search_release(vn_id):
-    """
-    Retrieves release information for the given VN id from VNDB.
+# ---------------------------------------------------- choosing the library
 
-    Sends a POST request to /kana/release with fields:
-      title, released, producers.name, producers.developer, official.
-    Uses the filter ["vn", "=", ["id", "=", vn_id]] to select releases by
-    visual novel id. Checks for both "result" and "results" keys.
-    Returns the first official release if available; otherwise, the first release.
-    """
-    url = "https://api.vndb.org/kana/release"
-    headers = {"Content-Type": "application/json"}
-    vn_id = str(vn_id)
-    if not vn_id.startswith("v"):
-        vn_id = f"v{vn_id}"
-
-    payload = {
-        "filters": ["vn", "=", ["id", "=", vn_id]],
-        "fields": "title,released,producers.name,producers.developer,official"
-    }
-
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=10)
-        response.raise_for_status()
-    except requests.HTTPError as http_err:
-        print(f"HTTP error during release search for VN id '{vn_id}': {response.status_code} {response.text}")
-        return None
-    except Exception as err:
-        print(f"Error during release search for VN id '{vn_id}': {err}")
-        return None
-
-    try:
-        data = response.json()
-    except Exception as err:
-        print(f"Error parsing JSON for release search for VN id '{vn_id}': {err}")
-        return None
-
-    if isinstance(data, list):
-        releases = data
-    elif isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], list):
-            releases = data["result"]
-        elif "results" in data and isinstance(data["results"], list):
-            releases = data["results"]
-        elif "releases" in data and isinstance(data["releases"], list):
-            releases = data["releases"]
-        else:
-            releases = []
-    else:
-        releases = []
-
-    if not releases:
-        print(f"No release found for VN id: {vn_id}")
-        return None
-
-    selected_release = None
-    for release in releases:
-        if release.get("official") is True:
-            selected_release = release
-            break
-    if not selected_release:
-        selected_release = releases[0]
-    return selected_release
-
-
-def search_tag(tag_query):
-    """
-    Searches the VNDB API for a tag matching tag_query using fields:
-      id, name, aliases, description, category, vn_count.
-    Returns the first matching tag or None.
-    """
-    url = "https://api.vndb.org/kana/tag"
-    headers = {"Content-Type": "application/json"}
-    payload = {
-        "filters": ["search", "=", tag_query],
-        "fields": "id,name,aliases,description,category,vn_count"
-    }
-
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=10)
-        response.raise_for_status()
-    except requests.HTTPError as http_err:
-        print(f"HTTP error during tag search for '{tag_query}': {response.status_code} {response.text}")
-        return None
-    except Exception as err:
-        print(f"Error during tag search for '{tag_query}': {err}")
-        return None
-
-    try:
-        data = response.json()
-    except Exception as err:
-        print(f"Error parsing JSON for tag search '{tag_query}': {err}")
-        return None
-
-    if isinstance(data, list):
-        tags = data
-    elif isinstance(data, dict):
-        if "result" in data and isinstance(data["result"], list):
-            tags = data["result"]
-        elif "results" in data and isinstance(data["results"], list):
-            tags = data["results"]
-        elif "tags" in data and isinstance(data["tags"], list):
-            tags = data["tags"]
-        else:
-            tags = []
-    else:
-        tags = []
-
-    if not tags:
-        print(f"No tags found for: {tag_query}")
-        return None
-    return tags[0]
-
-
-def format_release_date(release_date_str):
-    """
-    Formats a release date string (expected in YYYY-MM-DD) as YYMMDD.
-    Returns "Unknown" if parsing fails.
-    """
-    try:
-        dt = datetime.strptime(release_date_str, "%Y-%m-%d")
-        return dt.strftime("%y%m%d")
-    except Exception:
-        return "Unknown"
-
-
-def detect_ost(folder_path, folder_name, release_info=None):
-    """
-    Automatically detects if an OST is included by checking for keywords:
-      "ost", "soundtrack", or "オリジナルサウンドトラック" (case-insensitive)
-    in the folder name, the release title, and file names.
-
-    This function now first checks whether the original folder name contains a curly-braced
-    OST symbol (♫). If so, it returns True.
-    """
-    # Check for OST symbol inside curly braces in the folder name.
-    if "♫" in folder_name:
-        return True
-    keywords = ["ost", "soundtrack", "オリジナルサウンドトラック"]
-    if any(kw in folder_name.lower() for kw in keywords):
-        return True
-    if release_info and "title" in release_info:
-        if any(kw in release_info.get("title", "").lower() for kw in keywords):
-            return True
-    try:
-        for filename in os.listdir(folder_path):
-            if any(kw in filename.lower() for kw in keywords):
-                return True
-    except Exception as e:
-        print("Error accessing files in folder:", e)
-    return False
-
-
-def detect_fandisc_api(release_info, folder_name):
-    """
-    Checks if the release is indicated as a fandisc via API data or the folder name.
-    Searches for keywords ("fandisc", "fan disc", "ファンディスク") (case-insensitive).
-    """
-    keywords = ["fandisc", "fan disc", "ファンディスク"]
-    if release_info and "title" in release_info:
-        if any(kw in release_info.get("title", "").lower() for kw in keywords):
-            return True
-    if any(kw in folder_name.lower() for kw in keywords):
-        return True
-    return False
-
-
-def detect_fandisc_physical(folder_path):
-    """
-    Scans file names in the folder for keywords indicating fandisc content.
-    Searches for "fandisc", "fan disc", or "ファンディスク" (case-insensitive).
-    """
-    keywords = ["fandisc", "fan disc", "ファンディスク"]
-    try:
-        for filename in os.listdir(folder_path):
-            if any(kw in filename.lower() for kw in keywords):
-                return True
-    except Exception as e:
-        print("Error accessing files in folder:", e)
-    return False
-
-
-def detect_language_simple(text):
-    """
-    A simple language detection function that checks for any Japanese characters.
-    Returns "JP" if any Hiragana, Katakana, or CJK ideographs are found; otherwise, returns "EN".
-    """
-    for ch in text:
-        code = ord(ch)
-        if (0x3040 <= code <= 0x309F) or (0x30A0 <= code <= 0x30FF) or (0x4E00 <= code <= 0x9FFF):
-            return "JP"
-    return "EN"
-
-
-def suggest_new_folder_name(vn_info, release_info, optional_flags=None, optional_tags=None, custom_template=None):
-    """
-    Constructs the final folder name using the default template:
-      [Producer][Release Date][L{Length}] Title {Optional Flags} (Optional Tags)
-    (Language is omitted.)
-
-    - Producer: derived from VN or release producers.
-    - Release Date: formatted as YYMMDD from release or VN data.
-    - [L{Length}]: VN's length (without a colon for Windows compatibility).
-    - Title: VN's title.
-    - Optional Flags and Tags: appended as provided.
-    """
-    # Determine Producer.
-    producer = "Unknown Producer"
-    producers = []
-    if release_info:
-        producers = release_info.get("producers", [])
-    if producers:
-        for prod in producers:
-            if prod.get("developer") is True:
-                producer = prod.get("name", "Unknown Producer")
-                break
-        else:
-            producer = producers[0].get("name", "Unknown Producer")
-    else:
-        vn_devs = vn_info.get("developers", [])
-        if vn_devs:
-            producer = vn_devs[0].get("name", "Unknown Producer")
-
-    # Determine Release Date.
-    release_date_str = None
-    if release_info:
-        release_date_str = release_info.get("released")
-    if not release_date_str:
-        release_date_str = vn_info.get("released")
-    formatted_date = format_release_date(release_date_str) if release_date_str else "Unknown"
-
-    # Determine Length.
-    length_val = vn_info.get("length")
-    length_str = f"[L{length_val}]" if length_val is not None else ""
-
-    # Determine Title.
-    title = vn_info.get("title", "Unknown Title")
-
-    flags = ""
-    if optional_flags:
-        flags = optional_flags.strip()
-
-    if custom_template:
-        folder_name = custom_template.format(
-            producer=producer,
-            release_date=formatted_date,
-            length=length_str,
-            title=title,
-            flags=flags,
-            tags=optional_tags if optional_tags else ""
-        )
-    else:
-        folder_name = f"[{producer}][{formatted_date}]{length_str} {title}"
-        if flags:
-            folder_name += f" {{{flags}}}"
-        if optional_tags:
-            folder_name += f" ({optional_tags})"
-
-    return folder_name
-
-
-def main():
-    base_dir = input("Enter the base directory for Visual Novel folders: ").strip()
-    if not os.path.exists(base_dir):
-        print("The directory does not exist!")
-        return
-
-    folders = [f for f in os.listdir(base_dir) if os.path.isdir(os.path.join(base_dir, f))]
-    if not folders:
-        print("No folders found in the specified directory.")
-        return
-
-    print(f"\nFound {len(folders)} folder(s) in '{base_dir}'. Processing...\n")
-
-    for folder in folders:
-        print(f"\nFolder: {folder}")
-        parsed = parse_folder_name(folder)
-        extracted_title = parsed.get("title", folder)
-        expected_date, expected_producer = parse_bracket_info(folder)
-        print(f"Extracted title for API search: '{extracted_title}'")
-        if expected_date:
-            print(f"Expected release date from folder: '{expected_date}'")
-        if expected_producer:
-            print(f"Expected producer from folder: '{expected_producer}'")
-
-        search_query = extracted_title
-        print(f"Searching VNDB for visual novel: '{search_query}'")
-
-        candidates = get_vn_candidates(search_query, expected_date, expected_producer)
-        if not candidates and " " in search_query:
-            new_query = search_query.split(" ", 1)[0].strip()
-            print(f"No VN candidates found for '{search_query}'. Trying shortened search query: '{new_query}'")
-            search_query = new_query
-            candidates = get_vn_candidates(search_query, expected_date, expected_producer)
-
-        while not candidates:
-            new_term = input(
-                f"No VN candidates found for '{search_query}'.\nExtracted title is '{extracted_title}'.\nEdit the search term: ") or extracted_title
-            if not new_term.strip():
-                print("No search term provided. Skipping renaming for this folder.\n")
-                break
-            search_query = new_term.strip()
-            candidates = get_vn_candidates(search_query, expected_date, expected_producer)
-        if not candidates:
-            continue
-
-        print("\nCandidates:")
-        for idx, (candidate, confidence) in enumerate(candidates, start=1):
-            cand_title = candidate.get("title", "Unknown Title")
-            cand_release = candidate.get("released", "Unknown")
-            cand_release_formatted = format_release_date(cand_release) if cand_release != "Unknown" else "Unknown"
-            devs = candidate.get("developers", [])
-            if devs and isinstance(devs, list) and len(devs) > 0:
-                candidate_producer = devs[0].get("name", "Unknown") if isinstance(devs[0], dict) else devs[0]
-            else:
-                candidate_producer = "Unknown"
-            print(
-                f"{idx}: {cand_title} (Confidence: {confidence:.0%}) - Released: {cand_release_formatted}, Producer: {candidate_producer}")
-
+def clean_path(text: str) -> str:
+    """Accept paths that are quoted, dragged into the terminal, or use ~."""
+    text = text.strip()
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1]
+    path = os.path.expanduser(text)
+    if os.name != "nt" and "\\" in path and not os.path.isdir(path):
         try:
-            selection = int(input("Select a candidate by number (or 0 to skip renaming): ").strip())
+            unescaped = shlex.split(path)                # "My\ Games" from drag and drop
         except ValueError:
-            print("Invalid input. Skipping renaming for this folder.\n")
-            continue
+            unescaped = []
+        if len(unescaped) == 1:
+            path = unescaped[0]
+    return os.path.abspath(path)
 
-        if selection == 0 or selection > len(candidates):
-            print("Skipping renaming for this folder.\n")
-            continue
 
-        vn_info = candidates[selection - 1][0]
-        vn_id = vn_info.get("id")
-        if vn_id and not str(vn_id).startswith("v"):
-            vn_id = "v" + str(vn_id)
-        release_info = search_release(vn_id) if vn_id else None
-        if not vn_id:
-            print("VN id not found; skipping release lookup.")
+def usable_base(base: str) -> bool:
+    problem = folder_problem(base)
+    if problem:
+        ui.error(problem)
+        return False
+    warning = folder_warning(base)
+    if warning:
+        ui.warn(warning)
+        return ui.confirm("Use this folder anyway?")
+    return True
 
-        user_flags = input(
-            "Enter optional flags (e.g., 18+; separate with commas if multiple; or leave blank): ").strip()
 
-        api_has_fandisc = detect_fandisc_api(release_info, folder)
-        current_folder_path = os.path.join(base_dir, folder)
-        physical_fandisc = detect_fandisc_physical(current_folder_path)
+def folders_to_review(base: str) -> list[ParsedFolder]:
+    try:
+        folders = [parse_folder(name) for name in list_folders(base)]
+    except OSError as err:
+        ui.error(f"The folder could not be read: {err.strerror}")
+        return []
+    if not folders:
+        ui.warn("There are no folders in there.")
+        return []
+    ui.console.print()
+    ui.success(f"Found {len(folders)} folder{'s' * (len(folders) != 1)} in {base}")
+    formatted = sum(f.formatted for f in folders)
+    if formatted:
+        answer = ""
+        while answer not in ("s", "a"):
+            answer = ui.ask(("s", "skip them (Enter)"), ("a", "review all"),
+                            label=f"{formatted} already follow{'s' * (formatted == 1)} the naming format.").lower() or "s"
+        if answer == "s":
+            folders = [f for f in folders if not f.formatted]
+            if not folders:
+                ui.success("Everything else is done. Nothing left to rename.")
+    return folders
 
-        fandisc_flag = ""
-        if api_has_fandisc:
-            if physical_fandisc:
-                fandisc_flag = "★"
-            else:
-                fandisc_flag = "☆"
-            print(f"Fandisc indicated by API; physical detection: {physical_fandisc}. Using flag: {fandisc_flag}")
+
+# ----------------------------------------------------- reviewing one folder
+
+def new_search(parsed: ParsedFolder, client: VndbClient) -> SearchResult | None:
+    """Ask for another search term. Returns None if the user changed their mind."""
+    term = ui.ask(("Enter", "cancel"), label="Title, or a VNDB ID such as v4:")
+    if not term:
+        return None
+    try:
+        with ui.busy("Searching VNDB…"):
+            return client.search(term, parsed)
+    except VndbError as err:
+        ui.error(str(err))
+        return None
+
+
+def first_search(parsed: ParsedFolder, client: VndbClient) -> SearchResult | None:
+    """Search for a folder. Returns None to skip it."""
+    while True:
+        try:
+            with ui.busy("Searching VNDB…"):
+                return client.find(parsed)
+        except VndbError as err:
+            ui.error(str(err))
+        while True:
+            answer = ui.ask(("r", "retry (Enter)"), ("s", "skip"), ("q", "finish")).lower()
+            if answer in ("", "r"):
+                break
+            if answer == "s":
+                return None
+            if answer == "q":
+                raise Finish
+            ui.error("That is not one of the options.")
+
+
+def choose_candidate(parsed: ParsedFolder, client: VndbClient,
+                     result: SearchResult) -> tuple[Candidate | None, SearchResult]:
+    """Let the user pick a VN. The candidate is None if the folder is skipped."""
+    show = True
+    while True:
+        found = result.candidates
+        lead = found[0].score - found[1].score if len(found) > 1 else 1.0
+        confident = bool(found) and found[0].score >= CONFIDENT and lead >= CLEAR_LEAD
+        if show and found:
+            ui.candidates(result)
+        elif show:
+            ui.console.print()
+            ui.warn(f"VNDB has no results for “{result.query}”.")
+        show = False
+
+        choices = [("f", "find another title"), ("s", "skip" if confident else "skip (Enter)"),
+                   ("b", "back"), ("q", "finish")]
+        if found:
+            numbers = "1" if len(found) == 1 else f"1-{len(found)}"
+            choices.insert(0, (numbers, "choose (Enter = 1)" if confident else "choose"))
+        answer = ui.ask(*choices).lower() or ("1" if confident else "s")
+
+        if answer.isdecimal() and 1 <= int(answer) <= len(found):
+            return found[int(answer) - 1], result
+        if answer == "s":
+            return None, result
+        if answer == "b":
+            raise Back
+        if answer == "q":
+            raise Finish
+        if answer == "f":
+            other = new_search(parsed, client)
+            if other:
+                result, show = other, True
         else:
-            print("No fandisc indicated by API.")
+            ui.error("That is not one of the options. Nothing was selected.")
 
-        optional_flags = user_flags
-        if fandisc_flag:
-            if optional_flags:
-                if fandisc_flag not in optional_flags:
-                    optional_flags += f", {fandisc_flag}"
-            else:
-                optional_flags = fandisc_flag
 
-        if detect_ost(current_folder_path, folder, release_info):
-            if optional_flags:
-                if "♫" not in optional_flags:
-                    optional_flags += ", ♫"
-            else:
-                optional_flags = "♫"
-            print("OST detected automatically; added OST flag (♫).")
+def choose_release(releases: list[dict], current: dict | None) -> dict | None:
+    ui.releases(releases, current)
+    while True:
+        answer = ui.ask((f"1-{len(releases)}", "choose"), ("Enter", "keep the current one"))
+        if not answer:
+            return current
+        if answer.isdecimal() and 1 <= int(answer) <= len(releases):
+            return releases[int(answer) - 1]
+        ui.error("That is not one of the options.")
+
+
+def edit_parts(parts: NameParts) -> NameParts:
+    """Go through the parts of the name one by one."""
+    ui.info("Press Enter to keep a value. For flags and tags, type - to clear them.")
+
+    def edit(label: str, current: str) -> str:
+        return ui.ask(label=f"{label}: {current or '(none)'}") or current
+
+    producer = edit("Producer", parts.producer)
+    while True:
+        date = edit("Date (YYMMDD)", parts.date)
+        if is_date(date) or date.lower() == UNKNOWN_DATE.lower():
+            break
+        ui.error("Use six digits such as 040428, or Unknown.")
+    title = edit("Title", parts.title)
+    flags = edit("Flags, separated by commas", ", ".join(parts.flags))
+    tags = edit("Tags, separated by commas", ", ".join(parts.tags))
+    return replace(
+        parts, producer=producer, date=date, title=title,
+        flags=() if flags == "-" else tuple(split_list(flags)),
+        tags=() if tags == "-" else tuple(split_list(tags)),
+    )
+
+
+def compose(parsed: ParsedFolder, base: str, vn: dict, release: dict | None) -> NameParts:
+    path = os.path.join(base, parsed.name)
+    flags = merge_flags(parsed.flags, path, parsed.name, (release or {}).get("title") or "")
+    parts = replace(parts_from(vn, release), flags=tuple(flags), tags=tuple(parsed.tags))
+    return parts.without_repeated_tags()
+
+
+def review_name(parsed: ParsedFolder, review: Review, candidate: Candidate) -> bool:
+    """Show the new name and let the user adjust it. False returns to the results."""
+    vn = candidate.vn
+    releases: list[dict] = []
+    release_error = ""
+    try:
+        with ui.busy("Loading releases…"):
+            releases = review.client.releases(vn, parsed.date)
+    except VndbError as err:
+        release_error = f"{err} The date and producer come from the VN entry instead."
+    release = releases[0] if releases else None
+    parts = compose(parsed, review.base, vn, release)
+    show = True
+
+    while True:
+        new = parts.build()
+        unchanged = new == parsed.name
+        problem = "" if unchanged else plan_problem(
+            review.base, parsed.name, new, list(review.planned.values()))
+        if show:
+            warnings = [release_error] if release_error else []
+            if candidate.score < 0.6:
+                warnings.append("This is a weak match. Check that it is really the same visual novel.")
+            if parsed.date and parts.date != parsed.date:
+                warnings.append(f"The folder said {parsed.date}, the new name says {parts.date}. "
+                                "Use r to pick another release, or e to edit.")
+            if os.name == "nt":
+                warnings.append(long_path_warning(os.path.join(review.base, parsed.name), new))
+            ui.preview(parsed, parts, vn, release, problem, [w for w in warnings if w])
+            if unchanged:
+                ui.success("This folder already has the right name.")
+        show = False
+
+        choices = [("e", "edit"), ("c", "other results"), ("s", "skip"), ("q", "finish without it")]
+        if len(releases) > 1:
+            choices.insert(1, ("r", "other release"))
+        if unchanged:
+            choices[-2:] = [("s", "next folder (Enter)"), ("q", "finish")]
+        elif not problem:
+            choices.insert(0, ("y", "add to plan (Enter)"))
+        answer = ui.ask(*choices).lower() or ("s" if unchanged else "e" if problem else "y")
+
+        if answer == "y" and not problem and not unchanged:
+            review.planned[parsed.name] = PlannedRename(review.base, parsed.name, new)
+            ui.success("Added to the plan.")
+            return True
+        if answer == "e":
+            parts, show = edit_parts(parts), True
+        elif answer == "r" and len(releases) > 1:
+            chosen = choose_release(releases, release)
+            if chosen is not release:
+                # Producer and date belong to the release. Title, flags and tags stay as edited.
+                facts = parts_from(vn, chosen)
+                parts = replace(parts, producer=facts.producer, date=facts.date)
+                release = chosen
+            show = True
+        elif answer == "c":
+            return False
+        elif answer == "s":
+            return True
+        elif answer == "q":
+            raise Finish
         else:
-            print("No OST detected automatically.")
+            ui.error("That is not one of the options.")
 
-        optional_tags = input(
-            "Enter optional API tags (e.g., Romance, Slice of Life; comma-separated; or leave blank): ").strip()
 
-        new_name = suggest_new_folder_name(vn_info, release_info, optional_flags=optional_flags,
-                                           optional_tags=optional_tags)
-        print(f"\nSuggested new folder name: {new_name}\n")
+def review_folder(parsed: ParsedFolder, review: Review) -> None:
+    result = first_search(parsed, review.client)
+    while result:
+        candidate, result = choose_candidate(parsed, review.client, result)
+        if candidate is None or review_name(parsed, review, candidate):
+            return
 
-        choice = input("Rename folder? (y/n): ").strip().lower()
-        if choice == 'y':
-            old_path = os.path.join(base_dir, folder)
-            new_path = os.path.join(base_dir, new_name)
+
+def review_library(base: str, folders: list[ParsedFolder]) -> list[PlannedRename]:
+    """Go through all folders and return the renames the user agreed to."""
+    client = VndbClient()
+    review = Review(base, client)
+    index = 0
+    try:
+        while index < len(folders):
+            parsed = folders[index]
+            review.planned.pop(parsed.name, None)        # decided again after "back"
+            ui.folder_intro(parsed, index + 1, len(folders), len(review.planned))
+            client.prefetch(parsed)
+            if index + 1 < len(folders):
+                client.prefetch(folders[index + 1])      # loads while the user decides
             try:
-                os.rename(old_path, new_path)
-                print("Folder renamed successfully!\n")
-            except Exception as e:
-                print(f"Error renaming folder: {e}\n")
-        else:
-            print("Folder not renamed.\n")
+                review_folder(parsed, review)
+                index += 1
+            except Back:
+                if index == 0:
+                    ui.info("This is the first folder.")
+                index = max(0, index - 1)
+            except Finish:
+                break
+    finally:
+        client.close()
+    return list(review.planned.values())
+
+
+# ------------------------------------------------------ applying and undoing
+
+def confirm_plan(plan: list[PlannedRename]) -> list[PlannedRename]:
+    """Show the complete list and return what the user confirms (maybe nothing)."""
+    while plan:
+        count = f"{len(plan)} folder{'s' * (len(plan) != 1)}"
+        ui.plan(plan, f"Ready to rename {count}")
+        while True:
+            choices = [("yes", f"rename {count}"), ("c", "cancel")]
+            if len(plan) > 1:
+                choices.insert(1, ("1 2", "take numbers 1 and 2 off the list"))
+            answer = ui.ask(*choices).lower()
+            numbers = answer.replace(",", " ").split()
+            if answer == "yes":
+                return plan
+            if answer == "c":
+                return []
+            if numbers and all(n.isdecimal() and 1 <= int(n) <= len(plan) for n in numbers):
+                removed = {int(n) for n in numbers}
+                plan = [item for i, item in enumerate(plan, start=1) if i not in removed]
+                break
+            ui.error("Type the whole word yes to rename, c to cancel, or numbers from the list.")
+    return []
+
+
+def run_each(items: list[PlannedRename], action, verb: str, reverse: bool = False) -> bool:
+    """Apply an action to each item and report every result."""
+    done = failed = 0
+    ui.console.print()
+    try:
+        for item in items:
+            before, after = (item.new, item.old) if reverse else (item.old, item.new)
+            try:
+                action(item)
+            except (RenameError, OSError) as err:
+                failed += 1
+                ui.error(f"{before}\n{err}")
+            else:
+                done += 1
+                ui.success(after)
+    except KeyboardInterrupt:
+        failed = len(items) - done
+        ui.warn("Stopped early.")
+    ui.summary(done, failed, verb)
+    return failed == 0
+
+
+def rename_library(base: str, history: History, dry_run: bool) -> bool:
+    folders = folders_to_review(base)
+    if not folders:
+        return True
+    plan = review_library(base, folders)
+    if not plan:
+        ui.console.print()
+        ui.info("The plan is empty. Nothing was renamed.")
+        return True
+    if dry_run:
+        ui.plan(plan, "Preview")
+        ui.info("Preview mode: nothing was renamed.")
+        return True
+    plan = confirm_plan(plan)
+    if not plan:
+        ui.info("Cancelled. Nothing was renamed.")
+        return True
+    session = history.new_session()
+    ok = run_each(plan, lambda item: history.rename(session, item), "renamed")
+    ui.info("To bring the old names back, run: python main_CLI.py --undo")
+    return ok
+
+
+def undo_last(history: History) -> bool:
+    sessions = history.sessions()
+    if not sessions:
+        ui.info("There is nothing to undo.")
+        return True
+    session = sessions[0]
+    items = session.items[::-1]
+    ui.plan(items, f"Undo the renames from {session.time.replace('T', ' ')}", reverse=True)
+    if not ui.confirm("Bring back the old names?"):
+        ui.info("Cancelled. Nothing was changed.")
+        return True
+    return run_each(items, lambda item: history.undo(session.id, item), "restored", reverse=True)
+
+
+# -------------------------------------------------------------------- start
+
+def interactive(history: History, dry_run: bool) -> None:
+    """Ask what to do until the user quits (used when no folder is given)."""
+    while True:
+        answer = ui.ask(("u", "undo last session"), ("h", "history"), ("q", "quit"),
+                        label="Folder that contains your visual novels:")
+        command = answer.lower()
+        if command == "q":
+            return
+        if command == "u":
+            undo_last(history)
+        elif command == "h":
+            ui.history(history.sessions(), history.path)
+        elif answer:
+            base = clean_path(answer)
+            if usable_base(base):
+                rename_library(base, history, dry_run)
+
+
+def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="main_CLI.py", description="Rename visual novel folders using data from VNDB. "
+        "Nothing is renamed until you confirm the full list.")
+    parser.add_argument("folder", nargs="?", help="folder that contains your visual novel folders "
+                        "(you are asked for it if left out)")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("-n", "--dry-run", action="store_true", help="go through everything, rename nothing")
+    action.add_argument("--undo", action="store_true", help="bring back the names from before the last session")
+    action.add_argument("--history", action="store_true", help="list past renames that can be undone")
+    parser.add_argument("--version", action="version", version=f"VNRename {__version__}")
+    options = parser.parse_args(argv)
+    if options.folder is not None and (options.undo or options.history):
+        parser.error("--undo and --history do not take a folder")
+    return options
+
+
+def main(argv: list[str] | None = None) -> int:
+    options = parse_arguments(argv)
+    ui.prepare_output()
+    history = History()
+    try:
+        if options.undo:
+            return 0 if undo_last(history) else 1
+        if options.history:
+            ui.history(history.sessions(), history.path)
+            return 0
+        ui.header(options.dry_run)
+        if options.folder is not None:
+            base = clean_path(options.folder)
+            return 0 if usable_base(base) and rename_library(base, history, options.dry_run) else 1
+        interactive(history, options.dry_run)
+        return 0
+    except (KeyboardInterrupt, EOFError):
+        # Renaming handles Ctrl+C itself, so getting here means nothing is half done.
+        ui.console.print()
+        ui.info("Stopped. No unconfirmed changes were made.")
+        return 130
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

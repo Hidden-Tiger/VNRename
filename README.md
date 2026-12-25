@@ -1,1 +1,131 @@
 # VNRename
+
+Renames visual novel folders to one consistent format, using data from
+[VNDB](https://vndb.org):
+
+```
+[Producer][YYMMDD][L5] Title {Flags} (Tags)
+
+[040428] [Key] CLANNAD (iso+mds)   ->   [Key][040428][L5] Clannad
+```
+
+There are two separate programs: a terminal version (`main_CLI.py`) and a
+graphical version (`main_GUI.py`). **This document covers the terminal version.**
+Its safety features, such as the final confirmation and undo, are not in the
+graphical version.
+
+## Install and run
+
+You need Python 3.10 or newer and an internet connection (`api.vndb.org`).
+No VNDB account or key is needed.
+
+**Windows** (PowerShell, in the project folder)
+
+```powershell
+py -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-cli.txt
+.venv\Scripts\python main_CLI.py
+```
+
+**Linux and macOS**
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-cli.txt
+.venv/bin/python main_CLI.py
+```
+
+`requirements-cli.txt` is all the terminal version needs. `requirements.txt`
+also contains PyQt6 for the graphical version. There is no build step.
+
+On Windows, use Windows Terminal for the best look. For Japanese titles, the
+terminal font must contain Japanese characters.
+
+## Using it
+
+Run it and enter the folder that *contains* your visual novel folders. For a
+first try, use `--dry-run`.
+
+| Command | What it does |
+|---|---|
+| `main_CLI.py` | Asks for the folder. Also offers `u` undo, `h` history, `q` quit. |
+| `main_CLI.py "D:\Visual Novels"` | Starts with that folder. |
+| `main_CLI.py "D:\Visual Novels" --dry-run` | Goes through everything but renames nothing. |
+| `main_CLI.py --undo` | Brings back the names from before the last session. Repeat to go further back. |
+| `main_CLI.py --history` | Lists the renames that can be undone. |
+
+For each folder you:
+
+1. **Pick the visual novel.** Results are ranked by how well title, date and
+   producer match. `f` searches for another title or a VNDB ID such as `v4`.
+   Enter picks the first result only if it is a strong and clear match;
+   otherwise Enter skips the folder.
+2. **Check the new name.** Enter adds it to the plan. `e` edits producer, date,
+   title, flags and tags. `r` picks another release, which changes the date and
+   producer. "Left out" lists text from the old name that the new one drops.
+
+`s` skips a folder, `b` returns to the previous one, and `q` finishes early.
+At the end you see the whole plan. **Only typing `yes` there renames anything.**
+
+### Parts of the name
+
+| Part | Meaning |
+|---|---|
+| `[Producer]` | Developer of the chosen release |
+| `[YYMMDD]` | Release date, or `Unknown` if VNDB has no full date |
+| `[L1]` to `[L5]` | Length, from very short to very long. Omitted if unknown. |
+| `{18+}` | Your own flags. Flags already in the name are kept. |
+| `{♫}` | A soundtrack was found in the folder name, release title or file names |
+| `{★}` / `{☆}` | The name or release mentions a fandisc, and matching files were / were not found |
+| `(Romance)` | Your own tags. Kept if the folder already follows this format. |
+
+The release date is that of the first official, complete release in the original
+language. If the old name contains the date of another release, that release is
+used instead.
+
+## What protects your files
+
+- The program only ever renames a folder in place. It has no code that deletes,
+  moves, copies or merges your folders, and it never writes inside them.
+- Nothing changes before the final `yes`. Ctrl+C before that changes nothing.
+- An existing file or folder is never overwritten. Every rename is checked when
+  you plan it and again just before it happens.
+- Characters that Windows forbids are replaced, so `Fate/stay night` becomes
+  `Fate-stay night`.
+- Every rename is recorded before it happens. If that is not possible, the
+  folder is not renamed.
+- System folders are refused. You get a warning if you choose your home folder
+  or the inside of a game. Hidden, system and linked folders are not listed.
+
+The history is stored in `%LOCALAPPDATA%\VNRename` on Windows and in
+`~/.local/state/vnrename` elsewhere. Set `VNRENAME_STATE_DIR` to use another
+folder. Deleting the history removes the ability to undo.
+
+## Limitations
+
+- Shortcuts, launchers and save files that contain the old path stop working
+  after a rename. Undo fixes them again.
+- The plan is kept in memory. Closing the program before the final `yes`
+  discards your choices.
+- Undo is refused for a folder that was renamed or moved by something else.
+- Text in parentheses or square brackets that belongs to a title is ignored
+  when searching.
+- On Linux and macOS, if another program creates an *empty* folder with the
+  same name in the instant between the last check and the rename, the system
+  replaces that empty folder. Folders with content are never replaced.
+
+## How the code fits together
+
+| File | Job |
+|---|---|
+| `main_CLI.py` | The conversation: which question comes next |
+| `vnrename/naming.py` | Reads old names, detects flags, composes and checks new names |
+| `vnrename/vndb.py` | Searches VNDB, ranks results, picks a release, loads the next folder ahead |
+| `vnrename/renamer.py` | Lists, renames, records and undoes. The only module that changes the disk. |
+| `vnrename/ui.py` | Draws tables, panels and prompts |
+| `tests/` | Tests, with a local stand-in for VNDB |
+
+`main_GUI.py` does not use the `vnrename` modules.
+
+Run the tests with `python -m unittest`. They use temporary folders only and
+need no internet connection.

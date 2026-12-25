@@ -1,0 +1,265 @@
+"""Reading old folder names and composing new ones.
+
+Everything here is pure text work, apart from the two ``detect_*`` helpers,
+which only list file names. Nothing in this module changes the disk.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import unicodedata
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+
+UNKNOWN_PRODUCER = "Unknown Producer"
+UNKNOWN_DATE = "Unknown"
+
+FANDISC_PRESENT = "★"  # fandisc files were found inside the folder
+FANDISC_KNOWN = "☆"    # a fandisc is mentioned, but no files were found
+OST = "♫"
+
+# Most file systems stop at 255 bytes or 255 characters. Counting UTF-8 bytes
+# is the stricter of the two, so a name that fits here fits everywhere.
+MAX_NAME_BYTES = 255
+
+# [Producer][YYMMDD][L3] Title      (the length part is optional)
+_FORMATTED = re.compile(r"^\[[^\[\]]+\]\[(?:\d{6}|Unknown)\](?:\[L\d\])? \S")
+
+# Bracketed text that describes an edition or a store code, never a producer.
+_NOT_A_PRODUCER = re.compile(
+    r"^(?:\d+\+?|r-?18|v\d[\d.]*|(?:rj|vj|bj)\d+|en|eng|english|jp|jpn|japanese|"
+    r"cn|chinese|uncensored|censored|decensored|unknown|unknown producer)$",
+    re.IGNORECASE,
+)
+
+# Characters Windows forbids in names. Also applied on Linux and macOS, so a
+# library stays usable when it is copied to a Windows disk or a NAS.
+_REPLACEMENTS = {
+    ":": " - ", "/": "-", "\\": "-", "|": "-", '"': "'",
+    "?": "", "*": "", "<": "", ">": "",
+}
+_RESERVED = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$", re.IGNORECASE)
+
+# "ost" must stand alone: a plain substring test also matches Lost, Ghost, Host.
+_OST = re.compile(r"(?<![a-z])ost(?![a-z])|soundtrack|サウンドトラック|♫", re.IGNORECASE)
+_FANDISC = re.compile(r"fan[ _-]?dis[ck]|ファンディスク", re.IGNORECASE)
+
+
+# ---------------------------------------------------------------- old names
+
+@dataclass
+class ParsedFolder:
+    """What could be learned from an existing folder name."""
+
+    name: str
+    title: str
+    date: str = ""
+    producer: str = ""
+    flags: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    leftovers: list[str] = field(default_factory=list)  # text the new name will not contain
+    formatted: bool = False
+
+
+def is_date(text: str) -> bool:
+    """True for a real calendar date written as YYMMDD (so not 040231)."""
+    if not re.fullmatch(r"[0-9]{6}", text):
+        return False
+    try:
+        datetime.strptime(text, "%y%m%d")
+    except ValueError:
+        return False
+    return True
+
+
+def split_list(text: str) -> list[str]:
+    """Split comma-separated text, dropping blanks and repeats."""
+    items: list[str] = []
+    for item in re.split(r"[,、]", text):
+        item = item.strip()
+        if item and item not in items:
+            items.append(item)
+    return items
+
+
+def parse_folder(name: str) -> ParsedFolder:
+    formatted = bool(_FORMATTED.match(name))
+    parsed = ParsedFolder(name=name, title="", formatted=formatted)
+
+    for segment in (s.strip() for s in re.findall(r"\[(.*?)\]", name)):
+        compact = re.sub(r"[-./]", "", segment)
+        if re.fullmatch(r"[0-9]{8}", compact) and is_date(compact[2:]):
+            compact = compact[2:]                      # 2004-04-28 -> 040428
+        if not parsed.date and is_date(compact):
+            parsed.date = compact
+        elif not segment or re.fullmatch(r"L\d", segment) or segment.lower().startswith("unknown"):
+            continue
+        elif not parsed.producer and len(segment) >= 2 and not _NOT_A_PRODUCER.match(segment):
+            parsed.producer = segment
+        else:
+            parsed.leftovers.append(segment)
+
+    for group in re.findall(r"\{(.*?)\}", name):
+        parsed.flags += [f for f in split_list(group) if f not in parsed.flags]
+
+    # In a name this tool wrote, (...) holds the user's tags. In any other name
+    # it is usually noise such as "(iso+mds)", so it is reported, not kept.
+    for group in re.findall(r"\((.*?)\)", name):
+        if formatted:
+            parsed.tags += [t for t in split_list(group) if t not in parsed.tags]
+        elif group.strip():
+            parsed.leftovers.append(group.strip())
+
+    title = re.sub(r"\[.*?\]|\(.*?\)|\{.*?\}", " ", name)
+    title = " ".join(title.split())
+    if "+" in title and not formatted:
+        head, _, tail = title.partition("+")           # "Title + Soundtrack"
+        if head.strip():
+            title = head.strip()
+            if tail.strip():
+                parsed.leftovers.append(tail.strip())
+    # A name made only of brackets still needs something to search for.
+    parsed.title = title or " ".join(re.sub(r"[\[\](){}]", " ", name).split())
+    return parsed
+
+
+def search_terms(title: str) -> list[str]:
+    """Search terms to try in order, from the full title to a short form."""
+    clean = " ".join(title.replace("_", " ").split())
+    no_version = re.sub(r"\s*\b(?:v|ver\.?\s*)?\d+(?:\.\d+)+\b.*$", "", clean, flags=re.IGNORECASE)
+    main_part = re.split(r"\s*[~～:：]\s*|\s+[-–—]\s*", no_version, maxsplit=1)[0]
+    words = main_part.split()
+    terms = [clean, no_version, main_part, " ".join(words[: max(1, len(words) // 2)])]
+    result: list[str] = []
+    for term in terms:
+        term = term.strip()
+        too_vague = term.lower() in {"a", "an", "the", "my", "no"}
+        if term and not too_vague and term not in result:
+            result.append(term)
+    return result
+
+
+# ------------------------------------------------------------------ flags
+
+def _file_names(path: str) -> list[str]:
+    try:
+        return os.listdir(path)
+    except OSError:
+        return []
+
+
+def detect_ost(path: str, folder_name: str, release_title: str = "") -> bool:
+    return any(_OST.search(text) for text in (folder_name, release_title, *_file_names(path)))
+
+
+def detect_fandisc(path: str, folder_name: str, release_title: str = "") -> str:
+    """Return ★ or ☆ (see the constants above), or "" if nothing hints at one."""
+    if not (_FANDISC.search(folder_name) or _FANDISC.search(release_title)):
+        return ""
+    in_files = any(_FANDISC.search(name) for name in _file_names(path))
+    return FANDISC_PRESENT if in_files else FANDISC_KNOWN
+
+
+def merge_flags(existing: list[str], path: str, folder_name: str, release_title: str = "") -> list[str]:
+    """Keep the folder's own flags and add the ones detected automatically."""
+    flags = list(existing)
+    fandisc = detect_fandisc(path, folder_name, release_title)
+    if fandisc == FANDISC_PRESENT and FANDISC_KNOWN in flags:
+        flags.remove(FANDISC_KNOWN)
+    if fandisc and FANDISC_PRESENT not in flags and fandisc not in flags:
+        flags.append(fandisc)
+    if OST not in flags and detect_ost(path, folder_name, release_title):
+        flags.append(OST)
+    return flags
+
+
+# -------------------------------------------------------------- new names
+
+def format_date(value: str | None) -> str:
+    """YYYY-MM-DD -> YYMMDD. Partial dates and "TBA" become "Unknown"."""
+    try:
+        return datetime.strptime(value or "", "%Y-%m-%d").strftime("%y%m%d")
+    except ValueError:
+        return UNKNOWN_DATE
+
+
+def sanitize(text: str) -> str:
+    """Make text safe to use inside a folder name on any system."""
+    text = unicodedata.normalize("NFC", text)
+    # Cc: control characters. Cf: invisible marks. Cs: broken half-characters.
+    text = "".join(" " if c in "\t\r\n" else c for c in text
+                   if c in "\t\r\n" or unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
+    for bad, good in _REPLACEMENTS.items():
+        text = text.replace(bad, good)
+    return " ".join(text.split())
+
+
+@dataclass(frozen=True)
+class NameParts:
+    """The pieces of ``[Producer][YYMMDD][L3] Title {Flags} (Tags)``."""
+
+    producer: str
+    date: str
+    length: int | None
+    title: str
+    flags: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+
+    def _segments(self, title: str) -> list[tuple[str, str]]:
+        # Brackets inside a field would be misread the next time the name is parsed.
+        def plain(text: str, brackets: str) -> str:
+            return sanitize(re.sub(f"[{re.escape(brackets)}]", "", text))
+
+        segments = [
+            ("producer", f"[{plain(self.producer, '[]') or UNKNOWN_PRODUCER}]"),
+            ("date", f"[{self.date if is_date(self.date) else UNKNOWN_DATE}]"),
+        ]
+        if self.length:
+            segments.append(("length", f"[L{self.length}]"))
+        segments.append(("title", f" {title}"))
+        flags = ", ".join(filter(None, (plain(f, "{}") for f in self.flags)))
+        tags = ", ".join(filter(None, (plain(t, "()") for t in self.tags)))
+        if flags:
+            segments.append(("flags", f" {{{flags}}}"))
+        if tags:
+            segments.append(("tags", f" ({tags})"))
+        return segments
+
+    def segments(self) -> list[tuple[str, str]]:
+        """(kind, text) pairs, so the interface can colour each part."""
+        title = sanitize(self.title) or "Unknown Title"
+        segments = self._segments(title)
+        # Windows silently strips trailing dots, so they must not end the name.
+        if segments[-1][0] == "title":
+            title = title.rstrip(". ") or "Unknown Title"
+            segments = self._segments(title)
+        overflow = len("".join(t for _, t in segments).encode()) - MAX_NAME_BYTES
+        if overflow > 0:
+            keep = max(0, len(title.encode()) - overflow - len("…".encode()))
+            title = title.encode()[:keep].decode(errors="ignore").rstrip() + "…"
+            segments = self._segments(title)
+        return segments
+
+    def build(self) -> str:
+        return "".join(text for _, text in self.segments())
+
+    def without_repeated_tags(self) -> "NameParts":
+        """Drop tags that are really part of the title, e.g. "Title (Remake)"."""
+        in_title = [t for group in re.findall(r"\((.*?)\)", sanitize(self.title)) for t in split_list(group)]
+        return replace(self, tags=tuple(t for t in self.tags if t not in in_title))
+
+
+def name_problem(name: str) -> str:
+    """Explain why a name must not be used, or return "" if it is fine."""
+    if not name or name in (".", ".."):
+        return "The new name is empty."
+    if name != os.path.basename(name) or any(c in _REPLACEMENTS or ord(c) < 32 for c in name):
+        return "The new name contains characters that are not allowed in folder names."
+    if name[-1] in " ." or name[0] == " ":
+        return "The new name starts or ends with a space or a dot."
+    if _RESERVED.match(name):
+        return "Windows reserves this name."
+    if len(name.encode()) > MAX_NAME_BYTES:
+        return "The new name is too long. Shorten the flags, tags or producer."
+    return ""
