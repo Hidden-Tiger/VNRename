@@ -14,8 +14,7 @@ from datetime import datetime
 import requests
 
 from .naming import (
-    ADULT, UNKNOWN_DATE, UNKNOWN_PRODUCER, NameParts, ParsedFolder, adult_evidence, format_date, merge_flags,
-    search_terms,
+    UNKNOWN_DATE, UNKNOWN_PRODUCER, NameParts, ParsedFolder, format_date, merge_flags, search_terms,
 )
 
 API_URL = "https://api.vndb.org/kana"
@@ -27,7 +26,8 @@ MAX_RELEASE_PAGES = 5
 
 VN_FIELDS = "id,title,alttitle,titles.title,aliases,released,developers.name,olang,length"
 RELEASE_FIELDS = ("id,title,released,official,patch,languages.lang,vns.id,vns.rtype,"
-                  "producers.name,producers.developer,languages.mtl,platforms,minage,has_ero,uncensored,voiced")
+                  "producers.name,producers.developer,languages.mtl,platforms,minage,has_ero,uncensored,voiced,"
+                  "extlinks.name,extlinks.id")
 # Only loaded for a visual novel the user looks at more closely.
 DETAIL_FIELDS = ("description,languages,platforms,length_minutes,votecount,devstatus,"
                  "tags.name,tags.rating,tags.spoiler,tags.category,"
@@ -133,10 +133,14 @@ def score(vn: dict, query: str, date: str = "", producer: str = "") -> float:
 
 # ---------------------------------------------------------------- releases
 
-def sort_releases(releases: list[dict], vn: dict, folder_date: str = "") -> list[dict]:
+def has_getchu(release: dict, number: str) -> bool:
+    return any(link.get("name") == "getchu" and str(link.get("id")) == number for link in release.get("extlinks") or [])
+
+
+def sort_releases(releases: list[dict], vn: dict, folder_date: str = "", getchu: str = "") -> list[dict]:
     """Best release first.
 
-    A release whose date is already in the folder name wins, because that is
+    The release with the folder's Getchu number is certain. Next, a release whose date is already in the folder name wins, because that is
     the edition the user owns. Otherwise: the earliest official, complete
     release in the original language, with trials and patches last.
     """
@@ -145,6 +149,7 @@ def sort_releases(releases: list[dict], vn: dict, folder_date: str = "") -> list
         languages = [entry.get("lang") for entry in release.get("languages") or []]
         date = release.get("released") or ""
         return (
+            not (getchu and has_getchu(release, getchu)),
             bool(release.get("patch")),
             rtype != "complete",
             not (folder_date and format_date(date) == folder_date),
@@ -188,66 +193,49 @@ def parts_from(vn: dict, release: dict | None, folder_producer: str = "") -> Nam
     )
 
 
-def suggest_parts(parsed: ParsedFolder, base: str, vn: dict, release: dict | None) -> NameParts:
-    """The suggested new name: VNDB's facts plus the folder's own flags and tags."""
-    path = os.path.join(base, parsed.name)
-    flags = merge_flags(parsed, path, (release or {}).get("title") or "", is_adult(release))
-    parts = replace(parts_from(vn, release, parsed.producer), flags=tuple(flags), tags=tuple(parsed.tags))
-    return parts.without_repeated_tags()
+def with_release(parts: NameParts, parsed: ParsedFolder, vn: dict, release: dict | None) -> NameParts:
+    """The name after choosing another release. Everything else stays as edited."""
+    facts = parts_from(vn, release, parsed.producer)
+    return replace(parts, producer=facts.producer, date=facts.date)
 
-
-# --------------------------------------------------------------------- 18+
-#
-# VNDB rates releases, not visual novels: one title can have an 18+ original,
-# an all-ages edition on Steam and a patch that restores the cut scenes. So the
-# flag follows the chosen release, unless the folder itself says more. Where a
-# title exists both ways, ``adult_hint`` says so, and the user decides.
 
 _COMPUTERS = {"win", "lin", "mac", "dos", "p98"}         # an all-ages console port is no reason for doubt
 
 
-def is_adult(release: dict | None) -> bool:
-    release = release or {}
+def is_adult(release: dict) -> bool:
     return bool(release.get("has_ero")) or (release.get("minage") or 0) >= 18
 
 
-def follow_release(parts: NameParts, parsed: ParsedFolder, base: str, vn: dict,
-                   before: dict | None, after: dict | None) -> NameParts:
-    """The name after choosing another release.
+def only_adult(vn: dict, releases: list[dict], getchu: str = "") -> bool:
+    """True if VNDB leaves no doubt that the user's copy is 18+.
 
-    Producer and date belong to the release. So does 18+, unless the user has
-    changed that flag. Title, tags and all other flags stay as edited.
+    VNDB rates releases, not visual novels. If a title also exists for computers
+    without adult scenes, nothing tells which one the user has, unless a Getchu
+    number names the exact release.
     """
-    facts = parts_from(vn, after, parsed.producer)
-    flags = parts.flags
-    untouched = (ADULT in flags) == is_adult(before)
-    if untouched and adult_evidence(parsed, os.path.join(base, parsed.name)) is None:
-        flags = (ADULT,) * is_adult(after) + tuple(f for f in flags if f != ADULT)
-    return replace(parts, producer=facts.producer, date=facts.date, flags=flags)
+    exact = [r for r in releases if getchu and has_getchu(r, getchu)]
+    if exact:
+        return is_adult(exact[0])
+
+    def types(release: dict) -> dict:
+        return {v.get("id"): v.get("rtype") for v in release.get("vns") or []}
+
+    games = [r for r in releases if r.get("official", True) and not r.get("patch")
+             and types(r).get(vn.get("id")) in ("complete", "partial")]
+    # Cut editions on Steam often have no age rating, or count as "partial".
+    cut = any(not is_adult(r) and len(types(r)) == 1 and _COMPUTERS.intersection(r.get("platforms") or [])
+              for r in games)
+    return not cut and any(is_adult(r) for r in games)
 
 
-def adult_hint(parts: NameParts, parsed: ParsedFolder, base: str, vn: dict,
-               release: dict | None, releases: list[dict]) -> str:
-    """Tell the user if VNDB can't settle the 18+ flag, or "" if there is no doubt."""
-    on = is_adult(release)
-    if (release is None or (ADULT in parts.flags) != on     # the user has decided
-            or adult_evidence(parsed, os.path.join(base, parsed.name)) is not None):
-        return ""
-    # Trials don't count, nor do collections: their rating may be about another title in them.
-    def types(entry: dict) -> list[tuple]:
-        return [(v.get("id"), v.get("rtype")) for v in entry.get("vns") or []]
-
-    own = [r for r in releases if _COMPUTERS.intersection(r.get("platforms") or [])]
-    if on:
-        # Cut editions on Steam often have no age rating, or count as "partial".
-        mixed = any(r.get("official") and not r.get("patch") and not r.get("has_ero") and not is_adult(r)
-                    and types(r) in ([(vn.get("id"), "complete")], [(vn.get("id"), "partial")]) for r in own)
-        return "There is also a version without adult scenes. Turn 18+ off if that is yours." if mixed else ""
-    adult = [r for r in own if r.get("has_ero") and types(r) == [(vn.get("id"), "complete")]]
-    if not adult:
-        return ""
-    kind = "patch" if all(r.get("patch") for r in adult) else "version"
-    return f"There is also an 18+ {kind}. Turn 18+ on if you have it."
+def suggest_parts(parsed: ParsedFolder, base: str, vn: dict, release: dict | None,
+                  releases: list[dict] | None = None) -> NameParts:
+    """The suggested new name: VNDB's facts plus the folder's own flags and tags."""
+    path = os.path.join(base, parsed.name)
+    flags = merge_flags(parsed, path, (release or {}).get("title") or "", only_adult(vn, releases or [], parsed.getchu))
+    parts = replace(parts_from(vn, release, parsed.producer), flags=tuple(flags), tags=tuple(parsed.tags),
+                    getchu=parsed.getchu)
+    return parts.without_repeated_tags()
 
 
 # ------------------------------------------------------------------ client
@@ -306,6 +294,8 @@ class VndbClient:
         if vn_id:
             found = self._post("vn", {"filters": ["id", "=", vn_id[1].lower()], "fields": self._fields})
             return [Candidate(vn, 1.0) for vn in found]  # the user named it exactly
+        if number := re.fullmatch(r"getchu[\s-]*(\d+)", query.strip(), re.IGNORECASE):
+            return self._search_getchu(number[1], parsed)
         found = self._post("vn", {
             "filters": ["search", "=", query], "fields": self._fields,
             "sort": "searchrank", "results": 25,
@@ -313,9 +303,27 @@ class VndbClient:
         scored = [Candidate(vn, score(vn, query, parsed.date, parsed.producer)) for vn in found]
         return sorted(scored, key=lambda c: c.score, reverse=True)[:self._limit]
 
+    def _search_getchu(self, number: str, parsed: ParsedFolder) -> list[Candidate]:
+        """The visual novels in the release that the shop getchu.com sells under this number."""
+        releases = self._post("release", {"filters": ["extlink", "=", ["getchu", number]], "fields": "vns.id"})
+        ids = sorted({v["id"] for r in releases for v in r.get("vns") or []})
+        if not ids:
+            return []
+        same = [["id", "=", i] for i in ids]
+        found = self._post("vn", {"filters": same[0] if len(same) == 1 else ["or", *same], "fields": self._fields,
+                                  "results": PAGE_SIZE})
+        if len(found) == 1:
+            return [Candidate(found[0], 1.0)]
+        # A collection: the folder's title tells which part of it is meant.
+        scored = [Candidate(vn, max(score(vn, title, parsed.date, parsed.producer)
+                                    for title in search_terms(parsed.title) or [""])) for vn in found]
+        return sorted(scored, key=lambda c: c.score, reverse=True)
+
     def _find(self, parsed: ParsedFolder) -> SearchResult:
         if parsed.vn_id and (exact := self._search(parsed.vn_id, parsed)):
             return SearchResult(parsed.vn_id, exact)
+        if parsed.getchu and (exact := self._search_getchu(parsed.getchu, parsed)):
+            return SearchResult(f"Getchu {parsed.getchu}", exact)
         for query in search_terms(parsed.title):
             candidates = self._search(query, parsed)
             if candidates:
@@ -325,7 +333,7 @@ class VndbClient:
     def _search_result(self, query: str, parsed: ParsedFolder) -> SearchResult:
         return SearchResult(query, self._search(query, parsed))
 
-    def _releases(self, vn: dict, folder_date: str) -> list[dict]:
+    def _releases(self, vn: dict, folder_date: str, getchu: str) -> list[dict]:
         found: list[dict] = []
         for page in range(1, MAX_RELEASE_PAGES + 1):
             batch = self._post("release", {
@@ -335,7 +343,7 @@ class VndbClient:
             found += batch
             if len(batch) < PAGE_SIZE:
                 break
-        return sort_releases(found, vn, folder_date)
+        return sort_releases(found, vn, folder_date, getchu)
 
     # -- without waiting (GUI)
 
@@ -360,8 +368,8 @@ class VndbClient:
             known = self._known_details[vn_id] = self._pool.submit(self._details, vn_id)
         return known
 
-    def submit_releases(self, vn: dict, folder_date: str = "") -> Future:
-        return self._pool.submit(self._releases, vn, folder_date)
+    def submit_releases(self, vn: dict, folder_date: str = "", getchu: str = "") -> Future:
+        return self._pool.submit(self._releases, vn, folder_date, getchu)
 
     # -- with waiting (terminal)
 
@@ -382,8 +390,8 @@ class VndbClient:
     def search(self, query: str, parsed: ParsedFolder) -> SearchResult:
         return self._wait(self.submit_search(query, parsed))
 
-    def releases(self, vn: dict, folder_date: str = "") -> list[dict]:
-        return self._wait(self.submit_releases(vn, folder_date))
+    def releases(self, vn: dict, folder_date: str = "", getchu: str = "") -> list[dict]:
+        return self._wait(self.submit_releases(vn, folder_date, getchu))
 
     def close(self) -> None:
         self._closing.set()

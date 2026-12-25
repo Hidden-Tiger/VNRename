@@ -41,7 +41,10 @@ class Options:
     @classmethod
     def load(cls, settings: QSettings) -> "Options":
         mode = settings.value("coverMode", BLUR)
-        parts = tuple(str(settings.value("nameLayout", "") or "").split(","))
+        saved = str(settings.value("nameParts", "") or "")
+        if not saved and (old := str(settings.value("nameLayout", "") or "")):
+            saved = f"{old},getchu"                      # before 2.4, when that part did not exist
+        parts = tuple(saved.split(","))
         try:
             layout = NameLayout(parts)
         except ValueError:                               # nothing saved yet, or unreadable
@@ -63,7 +66,7 @@ class Options:
         settings.setValue("coverMode", self.cover_mode)
         settings.setValue("originalTitles", self.original_titles)
         settings.setValue("shortcuts", self.shortcuts)
-        settings.setValue("nameLayout", ",".join(self.layout.parts))
+        settings.setValue("nameParts", ",".join(self.layout.parts))
         settings.setValue("ownFlags", ", ".join(self.own_flags))
         settings.setValue("textSize", self.text_size)
         settings.setValue("coverSize", self.cover_size)
@@ -71,7 +74,7 @@ class Options:
 
 
 class OptionsDialog(QDialog):
-    _EXAMPLE = NameParts("Key", "040428", 5, "Clannad", ("18+", "♫"), ("Drama",), "v4")
+    _EXAMPLE = NameParts("Key", "040428", 5, "Clannad", ("18+", "♫"), ("Drama",), "v4", "36101")
     _MODES = ((BLUR, "Blur them"), (COVER, "Hide them completely"), (SHOW, "Show them"))
 
     def __init__(self, options: Options, parent: QWidget | None = None) -> None:
@@ -84,7 +87,7 @@ class OptionsDialog(QDialog):
         column.setSpacing(8)
 
         column.addWidget(label("Folder name format", "heading"))
-        column.addWidget(label("Drag to change the order. Untick what you don't want.", "dim"))
+        column.addWidget(label("Drag to change the order. Uncheck what you don't want.", "dim"))
         self.editor = LayoutEditor(options.layout)
         self.editor.changed.connect(self._show_example)
         column.addWidget(self.editor)

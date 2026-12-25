@@ -26,7 +26,7 @@ from ..renamer import (
     History, PlannedRename, folder_problem, folder_warning, list_folders, long_path_warning, plan_problem,
 )
 from ..ui_text import clean, count
-from ..vndb import Candidate, SearchResult, VndbClient, VndbError, adult_hint, follow_release, score, suggest_parts
+from ..vndb import Candidate, SearchResult, VndbClient, VndbError, score, suggest_parts, with_release
 from .covers import Cover, CoverLoader, cover_url, is_withheld
 from .details import DetailsDialog
 from .dialogs import TEXT_SIZES, HistoryDialog, Options, OptionsDialog, ReviewDialog
@@ -43,7 +43,7 @@ CONFIDENT, CLEAR_LEAD = 0.85, 0.05   # when the first result is picked automatic
 
 MAX_GENRES = 6                       # suggested as tags
 
-QUICK_FLAGS = ((ADULT, ADULT, "Adult content. Set automatically if VNDB rates the chosen release 18+."),
+QUICK_FLAGS = ((ADULT, ADULT, "Adult content"),
                (UNCENSORED, UNCENSORED, "Without mosaics"),
                (ENGLISH, ENGLISH, "Playable in English, officially or with a patch"),
                (MACHINE, MACHINE, "The translation is machine-made"),
@@ -307,12 +307,7 @@ class MainWindow(QMainWindow):
         form.addRow("Producer", self.producer_edit)
         form.addRow("Date", self.date_edit)
         form.addRow("Flags", self.flags_edit)
-        self.adult_hint = label("", "dim", wrap=True)
-        flags = QVBoxLayout()
-        flags.setSpacing(4)
-        flags.addWidget(toggles)
-        flags.addWidget(self.adult_hint)
-        form.addRow(flags)
+        form.addRow(toggles)
         form.addRow("Tags", self.tags_edit)
         form.addRow(self.genre_row_holder)
         for edit in (self.title_edit, self.producer_edit, self.date_edit, self.flags_edit, self.tags_edit):
@@ -749,13 +744,13 @@ class MainWindow(QMainWindow):
         self._clear_name()
         self.candidate = candidate
         self.new_name.setText("Loading releases…")
-        folder = self.current
-        self._when_done(self.client.submit_releases(candidate.vn, folder.parsed.date), self._releases_done)
+        parsed = self.current.parsed
+        self._when_done(self.client.submit_releases(candidate.vn, parsed.date, parsed.getchu), self._releases_done)
 
     def _releases_done(self, releases: list[dict] | None, error: str) -> None:
         self.releases = releases or []
         self.release = self.releases[0] if self.releases else None
-        self.parts = suggest_parts(self.current.parsed, self.base, self.candidate.vn, self.release)
+        self.parts = suggest_parts(self.current.parsed, self.base, self.candidate.vn, self.release, self.releases)
         original = self.candidate.vn.get("alttitle")
         if self.options.original_titles and original:
             self.parts = replace(self.parts, title=original)
@@ -810,8 +805,8 @@ class MainWindow(QMainWindow):
     def _release_chosen(self, index: int) -> None:
         if self._filling or self.parts is None or not 0 <= index < len(self.releases):
             return
-        before, self.release = self.release, self.releases[index]
-        self.parts = follow_release(self.parts, self.current.parsed, self.base, self.candidate.vn, before, self.release)
+        self.release = self.releases[index]
+        self.parts = with_release(self.parts, self.current.parsed, self.candidate.vn, self.release)
         self._fill_fields()
         self._update_preview()
 
@@ -862,7 +857,7 @@ class MainWindow(QMainWindow):
                          "Check that it is really the same visual novel.")
         if parsed.date and parts.date != parsed.date:
             texts.append(f"The folder said {parsed.date}. Pick another release or change the date if that was right.")
-        if lost := dropped_notes(parsed, parts.flags):
+        if lost := dropped_notes(parsed, parts.flags, self.options.layout):
             texts.append(f"Left out of the new name: {', '.join(lost)}")
         if os.name == "nt":
             texts.append(long_path_warning(os.path.join(self.base, parsed.name), parts.build(self.options.layout)))
@@ -883,10 +878,6 @@ class MainWindow(QMainWindow):
         facts = release_text(self.release)
         self.release_facts.setText(clean(facts))
         self.release_facts.setVisible(bool(facts))
-        hint = adult_hint(self.parts, self.current.parsed, self.base, self.candidate.vn, self.release,
-                          self.releases) if ready else ""
-        self.adult_hint.setText(hint)
-        self.adult_hint.setVisible(bool(hint))
         original = self.candidate.vn.get("alttitle") if self.candidate else None
         self._filling = True
         self.original_check.setVisible(bool(ready and original and original != self.candidate.title))

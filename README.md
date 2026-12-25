@@ -142,8 +142,8 @@ For each folder you:
    Enter picks the first result only if it is a strong and clear match;
    otherwise Enter skips the folder.
 2. **Check the new name.** Enter adds it to the plan. `e` edits producer, date,
-   title, flags and tags. `r` picks another release, which changes the date,
-   the producer and the `18+` flag. "Left out" lists text from the old name that the new one drops.
+   title, flags and tags. `r` picks another release, which changes the date
+   and producer. "Left out" lists text from the old name that the new one drops.
 
 `s` skips a folder, `b` returns to the previous one, and `q` finishes early.
 At the end you see the whole plan. **Only typing `yes` there renames anything.**
@@ -156,34 +156,47 @@ At the end you see the whole plan. **Only typing `yes` there renames anything.**
 | `[YYMMDD]` | Release date, or `Unknown` if VNDB has no full date |
 | `[L1]` to `[L5]` | Length, from very short to very long. Omitted if unknown. |
 | `{Flags}` | Anything you like. Flags already in the name are kept. |
-| `{18+}` | Adult content. See below for how it is set. |
+| `{18+}` | Adult content. Set automatically only if it is certain, see below. |
 | `{Uncensored}` | Without mosaics |
 | `{EN}` / `{MTL}` | Playable in English / the translation is machine-made |
 | `{ISO}` | Disc images or an installer, not ready to play. Never added automatically. |
 | `{♫}` | A soundtrack was found in the folder name, release title or file names |
 | `{★}` | A fandisc was found in the file names, or the old name said `+ Fandisc` |
 | `(Romance)` | Your own tags. Kept if the folder already follows this format. |
+| `[Getchu-1125261]` | Product number, only if the old name had one |
 
 `18+`, `Uncensored`, `EN` and `MTL` are added automatically if the old name says so
 in brackets, for example `[English]` or `(uncensored)`.
 
-VNDB rates each release, not the visual novel as a whole, so `18+` is decided in
-this order:
+`18+` is only set automatically if there is no doubt:
 
-1. **The folder.** A note such as `(R18)`, or a file in it such as
-   `18+ patch.exe`, turns the flag on. A note such as `[All Ages]` leaves it off.
-2. **The chosen release.** The flag is on if VNDB rates it 18+ or lists adult
-   scenes. It follows when you pick another release, unless you changed it yourself.
-3. **You.** If a title exists both ways, for example as an all-ages version with an
-   18+ patch, a hint says so. The program can't see whether a patch is already
-   installed, so turn the flag on or off to match your copy.
+- **The folder says so**: a note such as `(R18)` in its name, or an adult patch in
+  the first three levels of the folder. The patch must have a clear name, such as
+  `adult.xp3`, `adultsonly.xp3`, `MyGame_adult_patch.rpa` or a folder `MyGame_R18DLC`.
+  Many patches are just called `patch.xp3` and can't be recognized.
+- **VNDB says so**: every version for computers is 18+, or the folder's Getchu
+  number belongs to an 18+ release.
+
+If a title exists both ways, the flag stays off until you turn it on. A note such
+as `[All Ages]` always keeps it off.
 
 The other flags are never taken from VNDB, because it doesn't know which edition
 is in your folder.
 
+### Getchu numbers
+
+Many Japanese releases are named like `[210625][1125261][SMEE] Title`. The second
+number is the product number of the shop getchu.com. If VNDB knows it, the exact
+release is found without comparing titles. A bare number of 5 to 7 digits counts
+as a Getchu number only if the name also has a date in brackets.
+
+The number is kept at the end of the new name as `[Getchu-1125261]`. It is never
+added to a folder that had none. Under *Options* you can move this part or leave it
+out. You can also search for `Getchu 1125261` yourself.
+
 The release date is that of the first official, complete release in the original
-language. If the old name contains the date of another release, that release is
-used instead.
+language. If the old name contains the Getchu number or the date of another
+release, that release is used instead.
 
 ## What protects your files
 

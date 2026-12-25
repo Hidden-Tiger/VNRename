@@ -1,7 +1,7 @@
 """Reading old folder names and composing new ones.
 
-Everything here is pure text work, apart from the two ``detect_*`` helpers,
-which only list file names. Nothing in this module changes the disk.
+Everything here is pure text work, apart from the helpers that look for a
+soundtrack, fandisc or adult patch, which only list file names. Nothing in this module changes the disk.
 """
 
 from __future__ import annotations
@@ -59,9 +59,16 @@ _NOTES = {
     MACHINE: re.compile(r"(?<![a-z])mtl(?![a-z])|machine[ -]?translat(?:ed|ion)", re.IGNORECASE),
 }
 _ALL_AGES = re.compile(r"(?<![a-z])all[ -]?ages?(?![a-z])|全年齢", re.IGNORECASE)
-# A file such as "R18 patch.exe" or "adult_patch.zip" next to an all-ages game.
-_ADULT_WORD = re.compile(_NOTES[ADULT].pattern + r"|(?<![a-z])adult(?![a-z])", re.IGNORECASE)
-_PATCH_WORD = re.compile(r"patch|パッチ|(?<![a-z])dlc(?![a-z])", re.IGNORECASE)
+
+# Names that adult patches really have: "adultsonly.xp3", "adult.xp3", "TNLT_adult_patch.rpa",
+# "nekopara_vol4_Steam_R18DLC". Many are just called "patch.xp3", which proves nothing.
+_ADULT_WORD = r"(?:18\s*\+|r-?18|18禁|nsfw|adults?(?:[ _-]?only)?)"
+_ADULT_PATCH = re.compile(rf"(?<![a-z0-9]){_ADULT_WORD}(?=[^a-z0-9]|patch|dlc)(?=.*(?:patch|パッチ|dlc))"
+                          rf"|(?:patch|パッチ|dlc).*(?<![a-z0-9]){_ADULT_WORD}(?![a-z0-9])", re.IGNORECASE)
+_ADULT_DATA = re.compile(rf"{_ADULT_WORD}\.(?:xp3|rpa|int|pak|arc|npa|ypf|dat|exe|zip|7z|rar)", re.IGNORECASE)
+# "How to get the 18+ patch.txt", "All ages patch (no R18).exe"
+_NO_PATCH = re.compile(r"\.(?:txt|url|html?|md|nfo|pdf|docx?|lnk|jpe?g|png|webp|bmp)$|all[ _-]?ages?|全年齢"
+                       r"|(?<![a-z])(?:no|non|not|without|remove|removes|removal)(?![a-z])", re.IGNORECASE)
 # Words that add nothing once the flag itself is in the name.
 _FILLER = re.compile(r"(?<![a-z])(?:fan|patch|patched|translation|translated|version|ver|edition|included|with|and)"
                      r"(?![a-z])", re.IGNORECASE)
@@ -88,16 +95,19 @@ _FLAG_WORDS = {**_NOTES, OST: _OST, FANDISC: _FANDISC}
 
 # "[VNDB-v4]" is an optional part. Plain "[v4]" would look like a version number.
 _VN_ID = re.compile(r"\[VNDB-(v\d+)\]", re.IGNORECASE)
+# The product number of the shop getchu.com. Many old names have it as "[210625][1125261][SMEE]".
+# It gets a label, because a bare number means nothing later and can look like a date.
+_GETCHU = re.compile(r"\[Getchu-(\d+)\]", re.IGNORECASE)
 
 
 # ------------------------------------------------------------------ layout
 
-STANDARD_PARTS = ("producer", "date", "length", "title", "flags", "tags")
+STANDARD_PARTS = ("producer", "date", "length", "title", "flags", "tags", "getchu")
 PART_KINDS = (*STANDARD_PARTS, "vndb")                   # the last one only if the user adds it
-_BRACKETED = ("producer", "date", "length", "vndb")
+_BRACKETED = ("producer", "date", "length", "vndb", "getchu")
 _PART_PATTERNS = {
     "producer": r"\[[^\[\]]+\]", "date": r"\[(?:\d{6}|Unknown)\]", "length": r"\[L\d\]",
-    "vndb": r"\[VNDB-v\d+\]", "title": r"\S.*?", "flags": r"\{[^{}]*\}", "tags": r"\([^()]*\)",
+    "vndb": r"\[VNDB-v\d+\]", "getchu": r"\[Getchu-\d+\]", "title": r"\S.*?", "flags": r"\{[^{}]*\}", "tags": r"\([^()]*\)",
 }
 
 
@@ -120,11 +130,13 @@ class NameLayout:
         required = [k for k in self.parts if k in ("producer", "date", "vndb")]
         if not required:
             return False                                 # any name would match
-        pattern, previous = "", None
+        required.append("title")
+        pattern, before = "", {None}                     # what may stand directly before a part
         for kind in self.parts:
-            piece = self.spacer(previous, kind) + _PART_PATTERNS[kind]
-            pattern += piece if kind in (*required, "title") else f"(?:{piece})?"
-            previous = kind
+            spacers = {self.spacer(previous, kind) for previous in before}
+            piece = (spacers.pop() if len(spacers) == 1 else " ?") + _PART_PATTERNS[kind]
+            pattern += piece if kind in required else f"(?:{piece})?"
+            before = {kind} if kind in required else before | {kind}
         return re.fullmatch(pattern, name) is not None
 
 
@@ -146,6 +158,7 @@ class ParsedFolder:
     leftovers: list[str] = field(default_factory=list)  # text the new name will not contain
     formatted: bool = False
     vn_id: str = ""                                     # only from a name with "[VNDB-v4]"
+    getchu: str = ""                                    # the shop's product number
 
 
 def is_date(text: str) -> bool:
@@ -176,6 +189,8 @@ def parse_folder(name: str, layout: NameLayout = DEFAULT_LAYOUT) -> ParsedFolder
     parsed = ParsedFolder(name=name, title="", formatted=formatted)
     if found := _VN_ID.search(name):
         parsed.vn_id = found[1].lower()
+    if found := _GETCHU.search(name):
+        parsed.getchu = found[1]
 
     for segment in (s.strip() for s in re.findall(r"\[(.*?)\]", name)):
         compact = re.sub(r"[-./]", "", segment)
@@ -183,13 +198,17 @@ def parse_folder(name: str, layout: NameLayout = DEFAULT_LAYOUT) -> ParsedFolder
             compact = compact[2:]                      # 2004-04-28 -> 040428
         if not parsed.date and is_date(compact):
             parsed.date = compact
-        elif not segment or re.fullmatch(r"L\d|VNDB-v\d+", segment, re.IGNORECASE) or segment.lower().startswith("unknown"):
+        elif not segment or re.fullmatch(r"L\d|VNDB-v\d+|Getchu-\d+", segment, re.IGNORECASE) or segment.lower().startswith("unknown"):
             continue
         elif not parsed.producer and len(segment) >= 2 and not (
                 _NOT_A_PRODUCER.match(segment) or _is_note(segment)):
             parsed.producer = segment
         else:
             parsed.leftovers.append(segment)
+    if parsed.date and not parsed.getchu:                # next to a date, a bare number is a Getchu number
+        parsed.getchu = next((s for s in parsed.leftovers if re.fullmatch(r"[0-9]{5,7}", s)), "")
+        if parsed.getchu:
+            parsed.leftovers.remove(parsed.getchu)
 
     for group in re.findall(r"\{(.*?)\}", name):
         parsed.flags += [f for f in split_list(group) if f not in parsed.flags]
@@ -260,24 +279,49 @@ def detect_fandisc(path: str, leftovers: list[str]) -> bool:
     return any(_FANDISC.search(text) for text in (*leftovers, *_file_names(path)))
 
 
+def _files_below(path: str, depth: int = 3, limit: int = 4000) -> list[str]:
+    """Names of files and folders in the first levels. Limited, because network drives are slow."""
+    names, level = [], [path]
+    for _ in range(depth):
+        below: list[str] = []
+        for folder in level:
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        names.append(entry.name)
+                        if entry.is_dir(follow_symlinks=False):
+                            below.append(entry.path)
+                        if len(names) >= limit:
+                            return names
+            except OSError:
+                continue
+        level = below
+    return names
+
+
+def is_adult_patch(name: str) -> bool:
+    """True only if a file name leaves no doubt."""
+    return not _NO_PATCH.search(name) and bool(_ADULT_DATA.fullmatch(name) or _ADULT_PATCH.search(name))
+
+
 def adult_evidence(parsed: ParsedFolder, path: str) -> bool | None:
     """What the folder itself says about 18+ content. None if it says nothing."""
     if ADULT in parsed.flags or any(_NOTES[ADULT].search(text) for text in parsed.leftovers):
         return True
-    if any(_ADULT_WORD.search(name) and _PATCH_WORD.search(name) for name in _file_names(path)):
+    if any(map(is_adult_patch, _files_below(path))):
         return True
     return False if any(_ALL_AGES.search(text) for text in parsed.leftovers) else None
 
 
-def merge_flags(parsed: ParsedFolder, path: str, release_title: str = "", adult_release: bool = False) -> list[str]:
+def merge_flags(parsed: ParsedFolder, path: str, release_title: str = "", adult_title: bool = False) -> list[str]:
     """Keep the folder's own flags and add the ones detected automatically.
 
-    ``adult_release`` says that VNDB rates the chosen release 18+. The folder
-    itself is the better witness, so this only counts if the folder is silent.
+    ``adult_title`` says that VNDB leaves no doubt about 18+. The folder itself
+    is the better witness, so this only counts if the folder is silent.
     """
     flags = list(parsed.flags)
     evidence = adult_evidence(parsed, path)
-    adult = adult_release if evidence is None else evidence
+    adult = adult_title if evidence is None else evidence
     for flag, pattern in _NOTES.items():
         found = adult if flag == ADULT else any(pattern.search(text) for text in parsed.leftovers)
         if found and flag not in flags:
@@ -289,9 +333,9 @@ def merge_flags(parsed: ParsedFolder, path: str, release_title: str = "", adult_
     return flags
 
 
-def dropped_notes(parsed: ParsedFolder, flags: tuple[str, ...]) -> list[str]:
+def dropped_notes(parsed: ParsedFolder, flags: tuple[str, ...], layout: NameLayout = DEFAULT_LAYOUT) -> list[str]:
     """Text from the old name that the new one loses, not counting what became a flag."""
-    lost = []
+    lost = [f"Getchu {parsed.getchu}"] if parsed.getchu and "getchu" not in layout.parts else []
     for text in parsed.leftovers:
         rest = _without_notes(text, [f for f in flags if f in _FLAG_WORDS])
         if rest == text or not _says_nothing(rest):
@@ -331,6 +375,7 @@ class NameParts:
     flags: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
     vn_id: str = ""
+    getchu: str = ""
 
     def _segments(self, title: str, layout: NameLayout) -> list[tuple[str, str]]:
         # Brackets inside a field would be misread the next time the name is parsed.
@@ -344,6 +389,7 @@ class NameParts:
             "date": f"[{self.date if is_date(self.date) else UNKNOWN_DATE}]",
             "length": f"[L{self.length}]" if self.length else "",
             "vndb": f"[VNDB-{self.vn_id}]" if self.vn_id else "",
+            "getchu": f"[Getchu-{self.getchu}]" if self.getchu else "",
             "title": title,
             "flags": f"{{{flags}}}" if flags else "",
             "tags": f"({tags})" if tags else "",

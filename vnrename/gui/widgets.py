@@ -173,7 +173,7 @@ def colored_name(parts: NameParts, layout: NameLayout) -> str:
     """The new name as HTML, each part in its own color."""
     t = theme()
     colors = {"producer": t.producer, "date": t.date, "length": t.length, "title": t.text,
-               "flags": t.flags, "tags": t.tags, "vndb": t.dim}
+               "flags": t.flags, "tags": t.tags, "vndb": t.dim, "getchu": t.dim}
     html = ""
     for kind, text in parts.segments(layout):
         safe = escape(text).replace("]", "]&#8203;")     # allows a line break after a bracket
@@ -318,11 +318,12 @@ class Notice(QFrame):
 # ------------------------------------------------------------- name layout
 
 PART_NAMES = {"producer": "Producer", "date": "Release date", "length": "Length",
-              "title": "Title", "flags": "Flags", "tags": "Tags", "vndb": "VNDB ID, such as [VNDB-v4]"}
+              "title": "Title", "flags": "Flags", "tags": "Tags",
+              "getchu": "Getchu number, if the folder has one", "vndb": "VNDB ID, such as [VNDB-v4]"}
 
 
 class LayoutEditor(QListWidget):
-    """Order the parts by dragging, leave parts out by unticking them."""
+    """Order the parts by dragging, leave parts out by unchecking them."""
 
     changed = pyqtSignal()
 
@@ -342,7 +343,7 @@ class LayoutEditor(QListWidget):
             item = QListWidgetItem(PART_NAMES[kind])
             item.setData(Qt.ItemDataRole.UserRole, kind)
             item.setSizeHint(QSize(100, scaled(28)))
-            if kind == "title":                          # always needed, so it can't be unticked
+            if kind == "title":                          # always needed, so it can't be unchecked
                 item.setText("Title (always included)")
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(Qt.CheckState.Checked)

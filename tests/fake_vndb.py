@@ -12,10 +12,11 @@ def vn(vid, title, alttitle, released, developer, length, olang="ja"):
             "olang": olang, "length": length}
 
 
-def release(rid, vid, title, released, developer, lang="ja", rtype="complete", official=True, patch=False, ero=False, age=None):
+def release(rid, vid, title, released, developer, lang="ja", rtype="complete", official=True, patch=False, ero=False, age=None, getchu=""):
     return {"id": rid, "title": title, "released": released, "official": official, "patch": patch,
             "has_ero": ero, "minage": 18 if ero else age, "platforms": ["win"],
             "languages": [{"lang": lang}], "vns": [{"id": vid, "rtype": rtype}],
+            "extlinks": [{"name": "getchu", "id": getchu}] if getchu else [],
             "producers": [{"id": "p1", "name": developer, "developer": True}]}
 
 
@@ -47,16 +48,18 @@ VNS[0].update(
 RELEASES = [
     release("r1", "v4", "Clannad Trial", "2004-01-01", "Key", rtype="trial"),
     release("r2", "v4", "Clannad", "2004-04-28", "Key"),
-    release("r3", "v4", "Clannad Full Voice", "2008-02-29", "Key"),
+    release("r3", "v4", "Clannad Full Voice", "2008-02-29", "Key", getchu="502245"),
     release("r4", "v4", "Clannad English Patch", "2003-01-01", "Fans", lang="en", official=False, patch=True),
     release("r5", "v11", "Fate/stay night", "2004-01-30", "TYPE-MOON"),
     release("r6", "v11", "Fate/stay night [Réalta Nua]", "2012-01-12", "TYPE-MOON"),
     release("r7", "v97", "Saya no Uta", "2003-12-26", "Nitroplus", ero=True),
-    release("r8", "v33", "Kanon", "1999-06-04", "Key", ero=True),
+    release("r8", "v33", "Kanon", "1999-06-04", "Key", ero=True, getchu="20167"),
     release("r9", "v33", "Kanon All Ages", "2000-01-07", "Key", age=0),
     release("r10", "v12", "Tomoyo After", "2005-11-25", "Key", age=0),
     release("r11", "v12", "Tomoyo After 18+ Patch", "2006-01-01", "Fans", official=False, patch=True, ero=True),
+    release("r12", "v12", "Key Box", "2010-01-01", "Key", age=0, getchu="640000"),
 ]
+RELEASES[-1]["vns"].append({"id": "v4", "rtype": "complete"})
 
 
 class FakeVndb:
@@ -88,7 +91,11 @@ class FakeVndb:
 
     @staticmethod
     def answer(path, body):
+        if body["filters"][0] == "or":
+            return [v for v in VNS if ["id", "=", v["id"]] in body["filters"]]
         field, _, value = body["filters"]
+        if field == "extlink":
+            return [r for r in RELEASES if {"name": value[0], "id": value[1]} in r["extlinks"]]
         if path == "/release":
             return [r for r in RELEASES if r["vns"][0]["id"] == value[2]]
         if field == "id":

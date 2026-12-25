@@ -1,5 +1,6 @@
 """Drives the real window without showing it. Skipped if PyQt6 is missing."""
 
+import dataclasses
 import os
 import sys
 import tempfile
@@ -160,7 +161,7 @@ class FlowTests(GuiCase):
             dialog.table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
             self.click(dialog.run_button)
         self.review(act)
-        self.assertEqual(self.names(), ["CLANNAD", "[Key][990604][L4] Kanon {18+}"])
+        self.assertEqual(self.names(), ["CLANNAD", "[Key][990604][L4] Kanon"])
         self.assertEqual([p.old for p in window.plan()], ["CLANNAD"])
 
 
@@ -518,23 +519,33 @@ class ViewTests(GuiCase):
 
 class UtilityTests(GuiCase):
     def test_adult_flag(self):
-        window = self.open("Kanon", "CLANNAD")
-        self.go_to("Kanon")
-        self.wait_for_name()
+        window = self.open("Kanon", "Saya no Uta")
         button = window.flag_buttons["18+"]
         self.assertEqual(list(window.flag_buttons)[:2], ["18+", "Uncensored"])
-        self.assertTrue(button.isChecked())
-        self.assertIn("without adult scenes", window.adult_hint.text())
-        window.release_box.setCurrentIndex(1)
-        self.assertFalse(button.isChecked())
-        self.assertEqual(window.flags_edit.text(), "")
-        self.assertIn("18+ version", window.adult_hint.text())
-        self.click(button)                               # the user has the last word
-        self.assertFalse(window.adult_hint.isVisible())
-        self.assertEqual(window.flags_edit.text(), "18+")
-        self.go_to("CLANNAD")
+        self.go_to("Saya no Uta")
         self.wait_for_name()
-        self.assertFalse(button.isChecked() or window.adult_hint.isVisible())
+        self.assertTrue(button.isChecked())              # there is no other version
+        self.go_to("Kanon")
+        self.wait_for_name()
+        self.assertFalse(button.isChecked())             # there is, so the user decides
+        self.click(button)
+        window.release_box.setCurrentIndex(1)
+        self.assertEqual(self.wait_for_name(), "[Key][000107][L4] Kanon {18+}")
+
+    def test_getchu_number_is_used_and_kept(self):
+        window = self.open("[080229][502245][Key] nobody finds this title")
+        self.assertEqual(self.wait_for_name(), "[Key][080229][L5] Clannad [Getchu-502245]")
+        self.assertEqual(window.search_status.text(), "1 result for “Getchu 502245”")
+        self.assertNotIn("Left out", window.warnings.text())
+
+    def test_layout_saved_by_an_older_version(self):
+        self.open()
+        self.settings.setValue("nameLayout", "date,title")
+        options = dialogs.Options.load(self.settings)
+        self.assertEqual(options.layout.parts, ("date", "title", "getchu"))
+        without = dataclasses.replace(options, layout=NameLayout(("date", "title")))
+        without.save(self.settings)                      # taken out on purpose, so it stays out
+        self.assertEqual(dialogs.Options.load(self.settings), without)
 
     def test_tag_placeholder_fits_what_is_offered(self):
         window = self.open("CLANNAD")
@@ -577,7 +588,7 @@ class UtilityTests(GuiCase):
 
     def test_vndb_id_finds_the_same_visual_novel_again(self):
         window = self.open("[Someone][VNDB-v33] A name nobody can find")
-        self.assertEqual(self.wait_for_name(), "[Key][990604][L4] Kanon {18+}")
+        self.assertEqual(self.wait_for_name(), "[Key][990604][L4] Kanon")
         self.assertEqual(window.search_status.text(), "1 result for “v33”")
 
     def test_release_line_and_folder_menu(self):
@@ -597,7 +608,7 @@ class OptionTests(GuiCase):
         chosen = dialogs.Options("cover", True, True, NameLayout(("title", "date", "vndb")), ("Android",), 115, "large", "dark")
         chosen.save(self.settings)
         self.assertEqual(dialogs.Options.load(self.settings), chosen)
-        self.settings.setValue("nameLayout", "date,rubbish")
+        self.settings.setValue("nameParts", "date,rubbish")
         self.settings.setValue("coverMode", 7)
         for key in ("textSize", "coverSize", "colors"):
             self.settings.setValue(key, "rubbish")

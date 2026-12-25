@@ -32,7 +32,7 @@ from vnrename.renamer import (
     History, PlannedRename, RenameError, folder_problem, folder_warning, list_folders,
     long_path_warning, plan_problem,
 )
-from vnrename.vndb import Candidate, SearchResult, VndbClient, VndbError, adult_hint, follow_release, score, suggest_parts
+from vnrename.vndb import Candidate, SearchResult, VndbClient, VndbError, score, suggest_parts, with_release
 
 # Enter accepts the first result only if it fits this well and beats the runner-up.
 CONFIDENT, CLEAR_LEAD = 0.85, 0.05
@@ -227,11 +227,11 @@ def review_name(parsed: ParsedFolder, review: Review, candidate: Candidate) -> b
     release_error = ""
     try:
         with ui.busy("Loading releases…"):
-            releases = review.client.releases(vn, parsed.date)
+            releases = review.client.releases(vn, parsed.date, parsed.getchu)
     except VndbError as err:
         release_error = f"{err} The date and producer come from the VN entry instead."
     release = releases[0] if releases else None
-    parts = suggest_parts(parsed, review.base, vn, release)
+    parts = suggest_parts(parsed, review.base, vn, release, releases)
     show = True
 
     while True:
@@ -251,8 +251,6 @@ def review_name(parsed: ParsedFolder, review: Review, candidate: Candidate) -> b
             if os.name == "nt":
                 warnings.append(long_path_warning(os.path.join(review.base, parsed.name), new))
             ui.preview(parsed, parts, vn, release, problem, [w for w in warnings if w])
-            if hint := adult_hint(parts, parsed, review.base, vn, release, releases):
-                ui.info(hint)
             if unchanged:
                 ui.success("This folder already has the right name.")
         show = False
@@ -275,7 +273,7 @@ def review_name(parsed: ParsedFolder, review: Review, candidate: Candidate) -> b
         elif answer == "r" and len(releases) > 1:
             chosen = choose_release(releases, release)
             if chosen is not release:
-                parts = follow_release(parts, parsed, review.base, vn, release, chosen)
+                parts = with_release(parts, parsed, vn, chosen)
                 release = chosen
             show = True
         elif answer == "c":

@@ -25,7 +25,7 @@ except ImportError:
 # Only the 16 standard colors, so the user's own terminal theme is respected.
 PART_STYLES = {
     "producer": "cyan", "date": "green", "length": "blue",
-    "title": "bold", "flags": "yellow", "tags": "magenta",
+    "title": "bold", "flags": "yellow", "tags": "magenta", "getchu": "dim",
 }
 
 # Folder names are full of [brackets], which rich would read as markup, so

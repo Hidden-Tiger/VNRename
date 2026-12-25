@@ -113,50 +113,76 @@ class FlagTests(TempCase):
             with self.subTest(name=name):
                 self.assertEqual(self.flags(name), expected)
 
-    def adult(self, vn_id, name="Game", files=(), title=None):
-        """What is suggested for a folder: flags, and the hint for the user."""
-        self.folder(name, *files)
-        vn = next(v for v in VNS if v["id"] == vn_id)
-        releases = vndb.sort_releases([r for r in RELEASES if r["vns"][0]["id"] == vn_id], vn)
-        release = next((r for r in releases if r["title"] == title), releases[0])
-        parsed = parse_folder(name)
-        parts = vndb.suggest_parts(parsed, str(self.base), vn, release)
-        return parts.flags, vndb.adult_hint(parts, parsed, str(self.base), vn, release, releases)
+    def adult(self, vn_id, name="Game", files=()):
+        """True if 18+ is suggested for a folder with this name and these files."""
+        self.folder(name)
+        for file in files:
+            path = self.base / name / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("")
+        vn, parsed = next(v for v in VNS if v["id"] == vn_id), parse_folder(name)
+        releases = vndb.sort_releases([r for r in RELEASES if r["vns"][0]["id"] == vn_id], vn, "", parsed.getchu)
+        return "18+" in vndb.suggest_parts(parsed, str(self.base), vn, releases[0], releases).flags
 
-    def test_adult_flag_follows_the_release(self):
-        self.assertEqual(self.adult("v97"), (("18+",), ""))                       # only exists as 18+
-        self.assertEqual(self.adult("v4", "B"), ((), ""))                         # never 18+
-        flags, hint = self.adult("v33", "C")                                      # both, original is 18+
-        self.assertEqual(flags, ("18+",))
-        self.assertIn("without adult scenes", hint)
-        flags, hint = self.adult("v33", "D", title="Kanon All Ages")
-        self.assertEqual(flags, ())
-        self.assertIn("18+ version", hint)
-        flags, hint = self.adult("v12", "E")                                      # all ages, with a patch
-        self.assertEqual(flags, ())
-        self.assertIn("18+ patch", hint)
+    def test_adult_flag_needs_certainty(self):
+        self.assertTrue(self.adult("v97", "A"))                                   # only exists as 18+
+        self.assertFalse(self.adult("v4", "B"))                                   # never 18+
+        self.assertFalse(self.adult("v33", "C"))                                  # exists both ways
+        self.assertFalse(self.adult("v12", "D"))                                  # all ages, with a patch
+        self.assertTrue(self.adult("v33", "[990604][20167][Key] Kanon"))          # the number names the 18+ edition
 
-    def test_the_folder_knows_better_than_the_release(self):
-        self.assertEqual(self.adult("v12", "A", ["R18 Patch.exe"]), (("18+",), ""))
-        self.assertEqual(self.adult("v12", "B (18+ patch)"), (("18+",), ""))
-        self.assertEqual(self.adult("v33", "C [All Ages]"), ((), ""))
-        self.assertEqual(self.adult("v33", "D (全年齢版)"), ((), ""))
-        self.assertEqual(self.adult("v4", "E", ["patch.exe", "adult.txt", "patch 2018.zip"]), ((), ""))
+    def test_the_folder_knows_better_than_vndb(self):
+        self.assertTrue(self.adult("v12", "A", ["game/TNLT_adult_patch.rpa"]))
+        self.assertTrue(self.adult("v12", "B", ["Tomoyo/data/adultsonly.xp3"]))
+        self.assertTrue(self.adult("v12", "C (18+ patch)"))
+        self.assertFalse(self.adult("v97", "D [All Ages]"))
+        self.assertFalse(self.adult("v12", "E", ["patch.xp3", "a/b/c/d/adult.xp3"]))    # says nothing, too deep
 
-    def test_adult_flag_after_choosing_another_release(self):
-        vn = next(v for v in VNS if v["id"] == "v33")
-        adult, all_ages = (r for r in RELEASES if r["vns"][0]["id"] == "v33")
-        parsed, base = parse_folder("Kanon"), str(self.base)
-        follow = lambda parts, a, b: vndb.follow_release(parts, parsed, base, vn, a, b)
-        first = vndb.suggest_parts(parsed, base, vn, adult)
-        second = follow(replace(first, flags=("18+", "EN"), title="Mine"), adult, all_ages)
-        self.assertEqual((second.flags, second.title, second.date), (("EN",), "Mine", "000107"))
-        self.assertEqual(follow(second, all_ages, adult).flags, ("18+", "EN"))
-        turned_off = replace(first, flags=())                                     # the user's own choice stays
-        self.assertEqual(follow(turned_off, adult, all_ages).flags, ())
-        turned_on = replace(second, flags=("18+",))
-        self.assertEqual(follow(turned_on, all_ages, all_ages).flags, ("18+",))
-        self.assertEqual(vndb.adult_hint(turned_on, parsed, base, vn, all_ages, [adult, all_ages]), "")
+    def test_adult_patch_names(self):
+        for name in ("adult.xp3", "adultsonly.xp3", "TNLT_adult_patch.rpa", "nekopara_vol4_Steam_R18DLC", "R18 Patch.exe",
+                     "18+ patch", "Patch_18+.zip", "AdultPatch.zip", "18禁パッチ.exe", "nsfw.rpa"):
+            self.assertTrue(naming.is_adult_patch(name), name)
+        for name in ("patch.xp3", "adulthood patch.zip", "How to get the 18+ patch.txt", "18+ patch.url", "adult.png",
+                     "all ages patch R18.exe", "no adult patch.rpa", "patch 2018.zip", "patch r180.exe", "young adult.dat",
+                     "remove_r18_patch.exe"):
+            self.assertFalse(naming.is_adult_patch(name), name)
+
+    def test_search_for_patches_is_limited(self):
+        self.folder("A", *(f"{n}.dat" for n in range(50)))
+        self.assertEqual(len(naming._files_below(str(self.base), limit=20)), 20)
+        self.assertEqual(naming._files_below(str(self.base / "missing")), [])
+
+    def test_another_release_changes_only_producer_and_date(self):
+        vn, (first, second) = VNS[5], [r for r in RELEASES if r["vns"][0]["id"] == "v33"]
+        parsed = parse_folder("Kanon")
+        parts = replace(vndb.suggest_parts(parsed, str(self.base), vn, first), flags=("18+",), title="Mine")
+        self.assertEqual(vndb.with_release(parts, parsed, vn, second), replace(parts, date="000107"))
+
+    def test_getchu_number_in_the_name(self):
+        p = parse_folder("[210625][1125261][SMEE] Title (OST)")
+        self.assertEqual((p.getchu, p.producer, p.date, p.leftovers), ("1125261", "SMEE", "210625", ["OST"]))
+        self.assertEqual(parse_folder("[SMEE][210625][Getchu-1125261] A").getchu, "1125261")
+        self.assertEqual(parse_folder("[1106940] A").getchu, "")                  # no date: could be anything
+        for name in ("[210625][2021][SMEE] A", "[210625][20210625] A", "[210625][RJ123456] A"):
+            self.assertEqual(parse_folder(name).getchu, "", name)
+        # Also if the number looks like a date, and without anything in front of it.
+        name = NameParts("SMEE", "Unknown", None, "A", getchu="040428").build()
+        self.assertEqual(name, "[SMEE][Unknown] A [Getchu-040428]")
+        p = parse_folder(name)
+        self.assertEqual((p.formatted, p.date, p.getchu, p.title, p.leftovers), (True, "", "040428", "A", []))
+        self.assertTrue(parse_folder("[Key][040428][L5] Clannad {EN}").formatted)  # names without one stay finished
+
+    def test_getchu_number_without_its_part_is_reported(self):
+        short = NameLayout(("producer", "date", "title"))
+        parsed = parse_folder("[210625][1125261][SMEE] A")
+        self.assertEqual(naming.dropped_notes(parsed, (), short), ["Getchu 1125261"])
+        self.assertEqual(naming.dropped_notes(parsed, ()), [])
+
+    def test_optional_parts_next_to_each_other(self):
+        layout = NameLayout(("producer", "date", "length", "title", "getchu", "vndb"))
+        self.assertTrue(layout.matches("[Key][040428] Clannad [VNDB-v4]"))
+        self.assertTrue(layout.matches("[Key][040428][L5] Clannad [Getchu-36101][VNDB-v4]"))
+        self.assertFalse(layout.matches("[Key][040428][L5]Clannad [VNDB-v4]"))
 
     def test_only_lost_notes_are_reported(self):
         parsed = parse_folder("A [English Patch] (iso+mds) + Soundtrack")
@@ -336,6 +362,18 @@ class VndbTests(unittest.TestCase):
     def test_shortened_search(self):
         self.assertEqual(self.client.find(parse_folder("Kanon ~Standard Edition~")).query, "Kanon")
 
+    def test_getchu_number(self):
+        find = lambda name: self.client.find(parse_folder(name))
+        found = find("[080101][502245][X] Kanon")
+        self.assertEqual((found.query, [(c.id, c.score) for c in found.candidates]), ("Getchu 502245", [("v4", 1.0)]))
+        found = find("[100101][640000][Key] Tomoyo After")                        # a collection
+        self.assertEqual([c.id for c in found.candidates], ["v12", "v4"])
+        self.assertGreater(found.candidates[0].score, 0.8)
+        self.assertEqual(find("[990604][7777777][Key] Kanon").query, "Kanon")     # unknown to VNDB
+        self.assertEqual(self.client.search("getchu 20167", parse_folder("x")).candidates[0].id, "v33")
+        # The number beats the date in the name.
+        self.assertEqual(self.client.releases(VNS[0], "040428", "502245")[0]["id"], "r3")
+
     def test_missing_subtitle_is_likely_but_not_certain(self):
         score = vndb.score(VNS[1], "tomoyo after")
         self.assertTrue(0.8 < score < main_CLI.CONFIDENT, score)
@@ -467,17 +505,16 @@ class ConversationTests(TempCase):
                       "s", "yes"])
         self.assertEqual(self.names(), ["Kanon", "[Key][080229][L5] Title - 2 {18+} (Drama)"])
 
-    def test_mixed_title_gives_a_hint(self):
-        self.folder("Kanon")
-        _, output = self.run_cli(["1", "r", "2", "y", "yes"])
-        self.assertIn("without adult scenes", output)
-        self.assertIn("There is also an 18+ version", output)
-        self.assertEqual(self.names(), ["[Key][000107][L4] Kanon"])
+    def test_getchu_number_finds_the_exact_release(self):
+        self.folder("[080229][502245][Key] nobody finds this title")
+        _, output = self.run_cli(["1", "y", "yes"])
+        self.assertIn("Results for Getchu 502245", output)
+        self.assertEqual(self.names(), ["[Key][080229][L5] Clannad [Getchu-502245]"])
 
     def test_outage_then_retry(self):
         self.folder("Kanon")
         self.run_cli(["r", "1", "y", "yes"], fake=[500])
-        self.assertEqual(self.names(), ["[Key][990604][L4] Kanon {18+}"])
+        self.assertEqual(self.names(), ["[Key][990604][L4] Kanon"])
 
     def test_one_failure_does_not_stop_the_rest(self):
         self.folder("CLANNAD"), self.folder("Kanon")
@@ -491,7 +528,7 @@ class ConversationTests(TempCase):
             code, output = self.run_cli(["1", "y", "1", "y", "yes"])
         self.assertEqual(code, 1)
         self.assertIn("Access denied", output)
-        self.assertEqual(self.names(), ["CLANNAD", "[Key][990604][L4] Kanon {18+}"])
+        self.assertEqual(self.names(), ["CLANNAD", "[Key][990604][L4] Kanon"])
 
     def test_markup_and_escape_codes_in_names_are_harmless(self):
         # Windows does not allow the escape character in names.
