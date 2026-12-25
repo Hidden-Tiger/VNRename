@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-import unicodedata
 
 from rich.box import ROUNDED, SIMPLE_HEAD
 from rich.console import Console, Group
@@ -15,6 +14,7 @@ from rich.text import Text
 from . import __version__
 from .naming import NameParts, ParsedFolder, format_date
 from .renamer import PlannedRename, Session
+from .ui_text import LENGTHS, clean
 from .vndb import SearchResult
 
 try:
@@ -27,7 +27,6 @@ PART_STYLES = {
     "producer": "cyan", "date": "green", "length": "blue",
     "title": "bold", "flags": "yellow", "tags": "magenta",
 }
-LENGTHS = {1: "Very short", 2: "Short", 3: "Medium", 4: "Long", 5: "Very long"}
 
 # Folder names are full of [brackets], which rich would read as markup, so
 # markup is off everywhere and styles are only applied through Text objects.
@@ -40,11 +39,6 @@ def prepare_output() -> None:
         if hasattr(stream, "reconfigure"):
             utf8 = {} if stream.isatty() else {"encoding": "utf-8"}
             stream.reconfigure(errors="replace", **utf8)
-
-
-def clean(text: object) -> str:
-    """Hide control characters, so a name can't send commands to the terminal."""
-    return "".join("\ufffd" if unicodedata.category(c) in ("Cc", "Cs") else c for c in str(text))
 
 
 # ---------------------------------------------------------------- messages

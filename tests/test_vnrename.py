@@ -15,7 +15,7 @@ from rich.console import Console
 import main_CLI
 from tests.fake_vndb import RELEASES, VNS, FakeVndb
 from vnrename import naming, renamer, ui, vndb
-from vnrename.naming import NameParts, parse_folder
+from vnrename.naming import NameLayout, NameParts, parse_folder
 from vnrename.renamer import History, PlannedRename, RenameError
 
 
@@ -54,6 +54,21 @@ class ParsingTests(unittest.TestCase):
         p = parse_folder("[Key][040428][L5] Clannad {18+, ♫} (Romance, Drama)")
         self.assertTrue(p.formatted)
         self.assertEqual((p.flags, p.tags, p.leftovers), (["18+", "♫"], ["Romance", "Drama"], []))
+
+    def test_names_from_the_old_gui_keep_flags_and_tags(self):
+        p = parse_folder("[Key] [040428] [L5] Clannad ★, ♫ (Romance)")
+        self.assertEqual((p.formatted, p.title, p.flags, p.tags), (False, "Clannad", ["★", "♫"], ["Romance"]))
+
+    def test_custom_layout(self):
+        layout = NameLayout(("title", "date", "producer", "tags"))
+        name = NameParts("Key", "040428", 5, "Clannad", ("18+",), ("Drama",)).build(layout)
+        self.assertEqual(name, "Clannad [040428][Key] (Drama)")
+        self.assertTrue(parse_folder(name, layout).formatted)
+        self.assertFalse(parse_folder(name).formatted)
+        self.assertEqual(parse_folder(name, layout).tags, ["Drama"])
+        for bad in ((), ("date",), ("title", "title"), ("title", "x")):
+            with self.assertRaises(ValueError):
+                NameLayout(bad)
 
     def test_impossible_date_is_not_a_date(self):
         self.assertEqual(parse_folder("[040231] X").date, "")
@@ -141,8 +156,12 @@ class RenameTests(TempCase):
     def test_case_only_change(self):
         self.folder("clannad")
         self.assertEqual(renamer.plan_problem(str(self.base), "clannad", "CLANNAD", []), "")
-        renamer.rename_folder(self.item("clannad", "CLANNAD"))
-        self.assertEqual(self.names(), ["CLANNAD"])
+        try:
+            renamer.rename_folder(self.item("clannad", "CLANNAD"))
+        except RenameError:
+            self.assertEqual(self.names(), ["clannad"])      # refused, and it says so
+        else:
+            self.assertEqual(self.names(), ["CLANNAD"])
 
     def test_plan_conflicts(self):
         self.folder("A"), self.folder("B"), self.folder("Taken")
@@ -197,6 +216,15 @@ class RenameTests(TempCase):
         except OSError:
             pass                                             # Windows without developer mode
         self.assertEqual(renamer.list_folders(str(self.base)), ["A", "b"])
+
+    def test_shortcut_never_replaces_a_file(self):
+        self.folder("A")
+        renamer.add_shortcut(str(self.base / "A"), "v4")
+        link = self.base / "A" / renamer.SHORTCUT_NAME
+        self.assertIn("https://vndb.org/v4", link.read_text())
+        link.write_text("mine")
+        renamer.add_shortcut(str(self.base / "A"), "v5")
+        self.assertEqual(link.read_text(), "mine")
 
     def test_dangerous_locations(self):
         self.assertTrue(renamer.folder_problem(str(self.base / "missing")))

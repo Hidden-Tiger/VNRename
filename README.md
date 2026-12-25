@@ -9,21 +9,26 @@ Renames visual novel folders to one consistent format, using data from
 [040428] [Key] CLANNAD (iso+mds)   ->   [Key][040428][L5] Clannad
 ```
 
-There are two separate programs: a terminal version (`main_CLI.py`) and a
-graphical version (`main_GUI.py`). **This document covers the terminal version.**
-Its safety features, such as the final confirmation and undo, are not in the
-graphical version.
+There are two programs, which share the same naming, search, rename and undo code:
+
+- `main_GUI.py`: a window with covers, step by step from left to right
+- `main_CLI.py`: the same in a terminal
+
+Both plan first and rename last: nothing changes until you confirm the full list.
+They also share one history, so either can undo what the other did.
 
 ## Install and run
 
-You need Python 3.10 or newer and an internet connection (`api.vndb.org`).
+You need Python 3.10 or newer and an internet connection (`api.vndb.org`, and
+`t.vndb.org` for covers in the graphical version).
 No VNDB account or key is needed.
 
 **Windows** (PowerShell, in the project folder)
 
 ```powershell
 py -m venv .venv
-.venv\Scripts\python -m pip install -r requirements-cli.txt
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python main_GUI.py
 .venv\Scripts\python main_CLI.py
 ```
 
@@ -31,17 +36,50 @@ py -m venv .venv
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-cli.txt
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python main_GUI.py
 .venv/bin/python main_CLI.py
 ```
 
-`requirements-cli.txt` is all the terminal version needs. `requirements.txt`
-also contains PyQt6 for the graphical version. There is no build step.
+The last two lines start the graphical and the terminal version; use either.
+There is no build step. If you only want the terminal version, install the much
+smaller `requirements-cli.txt` instead.
 
-On Windows, use Windows Terminal for the best look. For Japanese titles, the
-terminal font must contain Japanese characters.
+On Windows, use Windows Terminal for the best look of the terminal version. For
+Japanese titles, the terminal font must contain Japanese characters. On Linux,
+the graphical version may need system packages; on Ubuntu:
+`sudo apt install libegl1 libxkbcommon0 libxcb-cursor0`.
 
-## Using it
+## Using the graphical version
+
+Choose the folder that *contains* your visual novel folders, then go from left
+to right:
+
+1. **Choose a folder.** The first one is chosen for you. A circle means not
+   looked at yet, a filled tick means in the plan, a dash means skipped.
+2. **Pick the visual novel.** VNDB is searched automatically, and a strong, clear
+   match is picked for you. Otherwise pick one, or search for another title or a
+   VNDB ID such as `v4`. *Details* shows a large cover and related titles.
+3. **Check the new name.** Change anything in the fields, then use *Add to plan*
+   (Ctrl+Enter). The next folder opens by itself.
+4. **Review and rename.** Shows the whole plan. Untick what you want to leave
+   out. Only the *Rename* button here changes anything.
+
+*History and undo* brings old names back, the newest session first. F5 reads the
+library again.
+
+Under *Options* you can set:
+
+- the order of the parts of a name, and which parts to leave out
+- original instead of romanised titles
+- whether covers that VNDB flags as sexual or violent are blurred, hidden or shown
+- whether each renamed folder gets a link to its VNDB page (`VN Shortcut.url`).
+  This is off by default.
+
+Your options are used by the graphical version only. The terminal version always
+uses the standard format.
+
+## Using the terminal version
 
 Run it and enter the folder that *contains* your visual novel folders. For a
 first try, use `--dry-run`.
@@ -85,9 +123,11 @@ used instead.
 
 ## What protects your files
 
-- The program only ever renames a folder in place. It has no code that deletes,
-  moves, copies or merges your folders, and it never writes inside them.
-- Nothing changes before the final `yes`. Ctrl+C before that changes nothing.
+- The programs only ever rename a folder in place. They have no code that deletes,
+  moves, copies or merges your folders. They write nothing inside them, except
+  the VNDB link if you turn it on, which never replaces an existing file.
+- Nothing changes before the final confirmation. Closing the program before that
+  changes nothing.
 - An existing file or folder is never overwritten. Every rename is checked when
   you plan it and again just before it happens.
 - Characters that Windows forbids are replaced, so `Fate/stay night` becomes
@@ -105,8 +145,12 @@ folder. Deleting the history removes the ability to undo.
 
 - Shortcuts, launchers and save files that contain the old path stop working
   after a rename. Undo fixes them again.
-- The plan is kept in memory. Closing the program before the final `yes`
+- The plan is kept in memory. Closing the program before the final confirmation
   discards your choices.
+- Undo leaves an added `VN Shortcut.url` in the folder.
+- Folders named by the graphical version before 2.0, such as
+  `[Key] [040428] [L5] Clannad ♫`, are offered for renaming to the current
+  format. Their flags and tags are kept.
 - Undo is refused for a folder that was renamed or moved by something else.
 - Text in parentheses or square brackets that belongs to a title is ignored
   when searching.
@@ -118,14 +162,18 @@ folder. Deleting the history removes the ability to undo.
 
 | File | Job |
 |---|---|
-| `main_CLI.py` | The conversation: which question comes next |
+| `main_GUI.py` | Starts the graphical version |
+| `main_CLI.py` | The terminal version: which question comes next |
 | `vnrename/naming.py` | Reads old names, detects flags, composes and checks new names |
 | `vnrename/vndb.py` | Searches VNDB, ranks results, picks a release, loads the next folder ahead |
 | `vnrename/renamer.py` | Lists, renames, records and undoes. The only module that changes the disk. |
-| `vnrename/ui.py` | Draws tables, panels and prompts |
+| `vnrename/ui.py` | Terminal: draws tables, panels and prompts |
+| `vnrename/ui_text.py` | Wording shared by both versions |
+| `vnrename/gui/window.py` | The main window and its four steps |
+| `vnrename/gui/dialogs.py` | Review, history, options and details |
+| `vnrename/gui/widgets.py`, `covers.py`, `style.py` | Building blocks, cover pictures, light and dark colours |
 | `tests/` | Tests, with a local stand-in for VNDB |
 
-`main_GUI.py` does not use the `vnrename` modules.
-
 Run the tests with `python -m unittest`. They use temporary folders only and
-need no internet connection.
+need no internet connection. The tests of the graphical version run without
+opening a window, and are skipped if PyQt6 is not installed.

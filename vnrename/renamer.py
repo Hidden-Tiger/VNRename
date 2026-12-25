@@ -1,7 +1,8 @@
 """The only module that changes the disk.
 
-Its single operation on a library is ``os.rename`` of one folder within the
-same parent. It never deletes, copies, merges or overwrites anything.
+Its operation on a library is ``os.rename`` of one folder within the same
+parent. It never deletes, copies, merges or overwrites anything. On request,
+the GUI also lets it add one new link file to a renamed folder.
 """
 
 from __future__ import annotations
@@ -173,6 +174,27 @@ def _move(source: str, target: str, identity: tuple[int, int] = (0, 0)) -> None:
         raise RenameError("Access denied. Close any game, player or window using the folder, then retry.") from err
     except OSError as err:
         raise RenameError(err.strerror or str(err)) from err
+    # Some systems accept a change of capitals only, but keep the old spelling.
+    if os.path.basename(target) not in os.listdir(os.path.dirname(target)):
+        raise RenameError("The system reported success but kept the old name.")
+
+
+SHORTCUT_NAME = "VN Shortcut.url"
+
+
+def add_shortcut(folder: str, vn_id: str) -> None:
+    """Put a link to the VNDB page into a folder. Keeps any file already there.
+
+    Only used if the user turned it on in the GUI.
+    """
+    try:
+        # Mode "x" creates a new file or fails; it can't replace one.
+        with open(os.path.join(folder, SHORTCUT_NAME), "x", encoding="utf-8") as file:
+            file.write(f"[InternetShortcut]\nURL=https://vndb.org/{vn_id}\n")
+    except FileExistsError:
+        pass
+    except OSError as err:
+        raise RenameError(f"The VNDB shortcut could not be created ({err.strerror}).") from err
 
 
 # ----------------------------------------------------------------- history

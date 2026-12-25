@@ -26,13 +26,13 @@ except ModuleNotFoundError as missing:
              f"    {sys.executable} -m pip install -r requirements-cli.txt")
 
 from vnrename.naming import (
-    UNKNOWN_DATE, NameParts, ParsedFolder, is_date, merge_flags, parse_folder, split_list,
+    UNKNOWN_DATE, NameParts, ParsedFolder, is_date, parse_folder, split_list,
 )
 from vnrename.renamer import (
     History, PlannedRename, RenameError, folder_problem, folder_warning, list_folders,
     long_path_warning, plan_problem,
 )
-from vnrename.vndb import Candidate, SearchResult, VndbClient, VndbError, parts_from, score
+from vnrename.vndb import Candidate, SearchResult, VndbClient, VndbError, parts_from, score, suggest_parts
 
 # Enter accepts the first result only if it fits this well and beats the runner-up.
 CONFIDENT, CLEAR_LEAD = 0.85, 0.05
@@ -220,13 +220,6 @@ def edit_parts(parts: NameParts) -> NameParts:
     )
 
 
-def compose(parsed: ParsedFolder, base: str, vn: dict, release: dict | None) -> NameParts:
-    path = os.path.join(base, parsed.name)
-    flags = merge_flags(parsed.flags, path, parsed.name, (release or {}).get("title") or "")
-    parts = replace(parts_from(vn, release, parsed.producer), flags=tuple(flags), tags=tuple(parsed.tags))
-    return parts.without_repeated_tags()
-
-
 def review_name(parsed: ParsedFolder, review: Review, candidate: Candidate) -> bool:
     """Show the new name and let the user adjust it. False returns to the results."""
     vn = candidate.vn
@@ -238,7 +231,7 @@ def review_name(parsed: ParsedFolder, review: Review, candidate: Candidate) -> b
     except VndbError as err:
         release_error = f"{err} The date and producer come from the VN entry instead."
     release = releases[0] if releases else None
-    parts = compose(parsed, review.base, vn, release)
+    parts = suggest_parts(parsed, review.base, vn, release)
     show = True
 
     while True:
@@ -313,9 +306,9 @@ def review_library(base: str, folders: list[ParsedFolder]) -> list[PlannedRename
             parsed = folders[index]
             review.planned.pop(parsed.name, None)        # decided again after "back"
             ui.folder_intro(parsed, index + 1, len(folders), len(review.planned))
-            client.prefetch(parsed)
+            client.submit_find(parsed)
             if index + 1 < len(folders):
-                client.prefetch(folders[index + 1])      # loads while the user decides
+                client.submit_find(folders[index + 1])      # loads while the user decides
             try:
                 review_folder(parsed, review)
                 index += 1

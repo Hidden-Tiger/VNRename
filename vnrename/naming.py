@@ -23,8 +23,10 @@ OST = "♫"
 # is the stricter of the two, so a name that fits here fits everywhere.
 MAX_NAME_BYTES = 255
 
-# [Producer][YYMMDD][L3] Title      (the length part is optional)
-_FORMATTED = re.compile(r"^\[[^\[\]]+\]\[(?:\d{6}|Unknown)\](?:\[L\d\])? \S")
+# "[Key] [040428] [L5] Clannad ♫ (Drama)": written by versions before 2.0 of the
+# GUI. These need a new name, but their flags and tags are the user's own.
+_OLD_GUI = re.compile(r"^\[[^\[\]]+\] \[(?:\d{6}|Unknown)\] (?:\[L\d\])? *\S")
+_OLD_GUI_FLAGS = re.compile(r"(?:\s+[★☆♫],?)+$")
 
 # Bracketed text that describes an edition or a store code, never a producer.
 _NOT_A_PRODUCER = re.compile(
@@ -44,6 +46,46 @@ _RESERVED = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$", re.I
 # "ost" must stand alone: a plain substring test also matches Lost, Ghost, Host.
 _OST = re.compile(r"(?<![a-z])ost(?![a-z])|soundtrack|サウンドトラック|♫", re.IGNORECASE)
 _FANDISC = re.compile(r"fan[ _-]?dis[ck]|ファンディスク", re.IGNORECASE)
+
+
+# ------------------------------------------------------------------ layout
+
+PART_KINDS = ("producer", "date", "length", "title", "flags", "tags")
+_BRACKETED = ("producer", "date", "length")
+_PART_PATTERNS = {
+    "producer": r"\[[^\[\]]+\]", "date": r"\[(?:\d{6}|Unknown)\]", "length": r"\[L\d\]",
+    "title": r"\S.*?", "flags": r"\{[^{}]*\}", "tags": r"\([^()]*\)",
+}
+
+
+@dataclass(frozen=True)
+class NameLayout:
+    """Which parts a folder name has, and in which order. A title is required."""
+
+    parts: tuple[str, ...] = PART_KINDS
+
+    def __post_init__(self) -> None:
+        if "title" not in self.parts or len(set(self.parts)) != len(self.parts) or set(self.parts) - set(PART_KINDS):
+            raise ValueError("A layout needs a title and may use each part only once.")
+
+    def spacer(self, previous: str | None, kind: str) -> str:
+        """Bracketed parts touch each other; everything else gets a space."""
+        return "" if previous is None or (previous in _BRACKETED and kind in _BRACKETED) else " "
+
+    def matches(self, name: str) -> bool:
+        """True if the name already follows this layout."""
+        required = [k for k in self.parts if k in ("producer", "date")]
+        if not required:
+            return False                                 # any name would match
+        pattern, previous = "", None
+        for kind in self.parts:
+            piece = self.spacer(previous, kind) + _PART_PATTERNS[kind]
+            pattern += piece if kind in (*required, "title") else f"(?:{piece})?"
+            previous = kind
+        return re.fullmatch(pattern, name) is not None
+
+
+DEFAULT_LAYOUT = NameLayout()
 
 
 # ---------------------------------------------------------------- old names
@@ -83,8 +125,10 @@ def split_list(text: str) -> list[str]:
     return items
 
 
-def parse_folder(name: str) -> ParsedFolder:
-    formatted = bool(_FORMATTED.match(name))
+def parse_folder(name: str, layout: NameLayout = DEFAULT_LAYOUT) -> ParsedFolder:
+    formatted = layout.matches(name)
+    old_gui = not formatted and bool(_OLD_GUI.match(name))
+    ours = formatted or old_gui
     parsed = ParsedFolder(name=name, title="", formatted=formatted)
 
     for segment in (s.strip() for s in re.findall(r"\[(.*?)\]", name)):
@@ -106,14 +150,17 @@ def parse_folder(name: str) -> ParsedFolder:
     # In a name this tool wrote, (...) holds the user's tags. In any other name
     # it is usually noise such as "(iso+mds)", so it is reported, not kept.
     for group in re.findall(r"\((.*?)\)", name):
-        if formatted:
+        if ours:
             parsed.tags += [t for t in split_list(group) if t not in parsed.tags]
         elif group.strip():
             parsed.leftovers.append(group.strip())
 
     title = re.sub(r"\[.*?\]|\(.*?\)|\{.*?\}", " ", name)
     title = " ".join(title.split())
-    if "+" in title and not formatted:
+    if old_gui and (symbols := _OLD_GUI_FLAGS.search(title)):
+        parsed.flags += [s for s in re.findall("[★☆♫]", symbols[0]) if s not in parsed.flags]
+        title = title[: symbols.start()]
+    if "+" in title and not ours:
         head, _, tail = title.partition("+")           # "Title + Soundtrack"
         if head.strip():
             title = head.strip()
@@ -197,7 +244,7 @@ def sanitize(text: str) -> str:
 
 @dataclass(frozen=True)
 class NameParts:
-    """The pieces of ``[Producer][YYMMDD][L3] Title {Flags} (Tags)``."""
+    """The pieces of a name, by default ``[Producer][YYMMDD][L3] Title {Flags} (Tags)``."""
 
     producer: str
     date: str
@@ -206,43 +253,45 @@ class NameParts:
     flags: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
 
-    def _segments(self, title: str) -> list[tuple[str, str]]:
+    def _segments(self, title: str, layout: NameLayout) -> list[tuple[str, str]]:
         # Brackets inside a field would be misread the next time the name is parsed.
         def plain(text: str, brackets: str) -> str:
             return sanitize(re.sub(f"[{re.escape(brackets)}]", "", text))
 
-        segments = [
-            ("producer", f"[{plain(self.producer, '[]') or UNKNOWN_PRODUCER}]"),
-            ("date", f"[{self.date if is_date(self.date) else UNKNOWN_DATE}]"),
-        ]
-        if self.length:
-            segments.append(("length", f"[L{self.length}]"))
-        segments.append(("title", f" {title}"))
         flags = ", ".join(filter(None, (plain(f, "{}") for f in self.flags)))
         tags = ", ".join(filter(None, (plain(t, "()") for t in self.tags)))
-        if flags:
-            segments.append(("flags", f" {{{flags}}}"))
-        if tags:
-            segments.append(("tags", f" ({tags})"))
+        texts = {
+            "producer": f"[{plain(self.producer, '[]') or UNKNOWN_PRODUCER}]",
+            "date": f"[{self.date if is_date(self.date) else UNKNOWN_DATE}]",
+            "length": f"[L{self.length}]" if self.length else "",
+            "title": title,
+            "flags": f"{{{flags}}}" if flags else "",
+            "tags": f"({tags})" if tags else "",
+        }
+        segments: list[tuple[str, str]] = []
+        for kind in layout.parts:
+            if texts[kind]:
+                spacer = layout.spacer(segments[-1][0] if segments else None, kind)
+                segments.append((kind, spacer + texts[kind]))
         return segments
 
-    def segments(self) -> list[tuple[str, str]]:
+    def segments(self, layout: NameLayout = DEFAULT_LAYOUT) -> list[tuple[str, str]]:
         """(kind, text) pairs, so the interface can colour each part."""
         title = sanitize(self.title) or "Unknown Title"
-        segments = self._segments(title)
+        segments = self._segments(title, layout)
         # Windows silently strips trailing dots, so they must not end the name.
         if segments[-1][0] == "title":
             title = title.rstrip(". ") or "Unknown Title"
-            segments = self._segments(title)
+            segments = self._segments(title, layout)
         overflow = len("".join(t for _, t in segments).encode()) - MAX_NAME_BYTES
         if overflow > 0:
             keep = max(0, len(title.encode()) - overflow - len("…".encode()))
             title = title.encode()[:keep].decode(errors="ignore").rstrip() + "…"
-            segments = self._segments(title)
+            segments = self._segments(title, layout)
         return segments
 
-    def build(self) -> str:
-        return "".join(text for _, text in self.segments())
+    def build(self, layout: NameLayout = DEFAULT_LAYOUT) -> str:
+        return "".join(text for _, text in self.segments(layout))
 
     def without_repeated_tags(self) -> "NameParts":
         """Drop tags that are really part of the title, e.g. "Title (Remake)"."""

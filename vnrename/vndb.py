@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import difflib
+import os
 import re
 import threading
 import unicodedata
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 import requests
 
 from .naming import (
-    UNKNOWN_DATE, UNKNOWN_PRODUCER, NameParts, ParsedFolder, format_date, search_terms,
+    UNKNOWN_DATE, UNKNOWN_PRODUCER, NameParts, ParsedFolder, format_date, merge_flags, search_terms,
 )
 
 API_URL = "https://api.vndb.org/kana"
@@ -180,6 +181,14 @@ def parts_from(vn: dict, release: dict | None, folder_producer: str = "") -> Nam
     )
 
 
+def suggest_parts(parsed: ParsedFolder, base: str, vn: dict, release: dict | None) -> NameParts:
+    """The suggested new name: VNDB's facts plus the folder's own flags and tags."""
+    path = os.path.join(base, parsed.name)
+    flags = merge_flags(parsed.flags, path, parsed.name, (release or {}).get("title") or "")
+    parts = replace(parts_from(vn, release, parsed.producer), flags=tuple(flags), tags=tuple(parsed.tags))
+    return parts.without_repeated_tags()
+
+
 # ------------------------------------------------------------------ client
 
 class VndbClient:
@@ -189,7 +198,9 @@ class VndbClient:
     deciding on the current one, and keeps requests polite and in order.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, limit: int = MAX_CANDIDATES, extra_fields: str = "") -> None:
+        self._limit = limit
+        self._fields = ",".join(filter(None, (VN_FIELDS, extra_fields)))
         self._session = requests.Session()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vndb")
         self._closing = threading.Event()
@@ -231,14 +242,14 @@ class VndbClient:
     def _search(self, query: str, parsed: ParsedFolder) -> list[Candidate]:
         vn_id = re.fullmatch(r"(?:https?://vndb\.org/)?(v\d+)/?", query.strip(), re.IGNORECASE)
         if vn_id:
-            found = self._post("vn", {"filters": ["id", "=", vn_id[1].lower()], "fields": VN_FIELDS})
+            found = self._post("vn", {"filters": ["id", "=", vn_id[1].lower()], "fields": self._fields})
             return [Candidate(vn, 1.0) for vn in found]  # the user named it exactly
         found = self._post("vn", {
-            "filters": ["search", "=", query], "fields": VN_FIELDS,
+            "filters": ["search", "=", query], "fields": self._fields,
             "sort": "searchrank", "results": 25,
         })
         scored = [Candidate(vn, score(vn, query, parsed.date, parsed.producer)) for vn in found]
-        return sorted(scored, key=lambda c: c.score, reverse=True)[:MAX_CANDIDATES]
+        return sorted(scored, key=lambda c: c.score, reverse=True)[:self._limit]
 
     def _find(self, parsed: ParsedFolder) -> SearchResult:
         for query in search_terms(parsed.title):
@@ -247,7 +258,37 @@ class VndbClient:
                 return SearchResult(query, candidates)
         return SearchResult(parsed.title, [])
 
-    # -- public API
+    def _search_result(self, query: str, parsed: ParsedFolder) -> SearchResult:
+        return SearchResult(query, self._search(query, parsed))
+
+    def _releases(self, vn: dict, folder_date: str) -> list[dict]:
+        found: list[dict] = []
+        for page in range(1, MAX_RELEASE_PAGES + 1):
+            batch = self._post("release", {
+                "filters": ["vn", "=", ["id", "=", vn["id"]]], "fields": RELEASE_FIELDS,
+                "sort": "released", "results": PAGE_SIZE, "page": page,
+            })
+            found += batch
+            if len(batch) < PAGE_SIZE:
+                break
+        return sort_releases(found, vn, folder_date)
+
+    # -- without waiting (GUI)
+
+    def submit_find(self, parsed: ParsedFolder) -> Future:
+        """Look up a folder. Repeated calls share one lookup, unless it failed."""
+        known = self._folders.get(parsed.name)
+        if known is None or known.cancelled() or (known.done() and known.exception()):
+            known = self._folders[parsed.name] = self._pool.submit(self._find, parsed)
+        return known
+
+    def submit_search(self, query: str, parsed: ParsedFolder) -> Future:
+        return self._pool.submit(self._search_result, query, parsed)
+
+    def submit_releases(self, vn: dict, folder_date: str = "") -> Future:
+        return self._pool.submit(self._releases, vn, folder_date)
+
+    # -- with waiting (terminal)
 
     @staticmethod
     def _wait(future: Future):
@@ -259,33 +300,15 @@ class VndbClient:
                 if future.done():
                     return future.result()
 
-    def prefetch(self, parsed: ParsedFolder) -> None:
-        if parsed.name not in self._folders:
-            self._folders[parsed.name] = self._pool.submit(self._find, parsed)
-
     def find(self, parsed: ParsedFolder) -> SearchResult:
-        """Candidates for a folder; instant if they were prefetched."""
-        self.prefetch(parsed)
-        try:
-            return self._wait(self._folders[parsed.name])
-        except VndbError:
-            del self._folders[parsed.name]               # so that a retry asks again
-            raise
+        """Candidates for a folder; instant if submit_find() already ran."""
+        return self._wait(self.submit_find(parsed))
 
     def search(self, query: str, parsed: ParsedFolder) -> SearchResult:
-        return SearchResult(query, self._wait(self._pool.submit(self._search, query, parsed)))
+        return self._wait(self.submit_search(query, parsed))
 
     def releases(self, vn: dict, folder_date: str = "") -> list[dict]:
-        found: list[dict] = []
-        for page in range(1, MAX_RELEASE_PAGES + 1):
-            batch = self._wait(self._pool.submit(self._post, "release", {
-                "filters": ["vn", "=", ["id", "=", vn["id"]]], "fields": RELEASE_FIELDS,
-                "sort": "released", "results": PAGE_SIZE, "page": page,
-            }))
-            found += batch
-            if len(batch) < PAGE_SIZE:
-                break
-        return sort_releases(found, vn, folder_date)
+        return self._wait(self.submit_releases(vn, folder_date))
 
     def close(self) -> None:
         self._closing.set()
