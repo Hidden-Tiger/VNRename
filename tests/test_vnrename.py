@@ -161,16 +161,21 @@ class FlagTests(TempCase):
     def test_getchu_number_in_the_name(self):
         p = parse_folder("[210625][1125261][SMEE] Title (OST)")
         self.assertEqual((p.getchu, p.producer, p.date, p.leftovers), ("1125261", "SMEE", "210625", ["OST"]))
-        self.assertEqual(parse_folder("[SMEE][210625][Getchu-1125261] A").getchu, "1125261")
+        self.assertEqual(parse_folder("[SMEE][210625][G1125261] A").getchu, "1125261")
         self.assertEqual(parse_folder("[1106940] A").getchu, "")                  # no date: could be anything
         for name in ("[210625][2021][SMEE] A", "[210625][20210625] A", "[210625][RJ123456] A"):
             self.assertEqual(parse_folder(name).getchu, "", name)
         # Also if the number looks like a date, and without anything in front of it.
         name = NameParts("SMEE", "Unknown", None, "A", getchu="040428").build()
-        self.assertEqual(name, "[SMEE][Unknown] A [Getchu-040428]")
+        self.assertEqual(name, "[SMEE][Unknown] A [G040428]")
         p = parse_folder(name)
         self.assertEqual((p.formatted, p.date, p.getchu, p.title, p.leftovers), (True, "", "040428", "A", []))
         self.assertTrue(parse_folder("[Key][040428][L5] Clannad {EN}").formatted)  # names without one stay finished
+
+    def test_long_getchu_label_of_version_2_4_0(self):
+        p = parse_folder("[Key][040428][L5] Clannad {EN} (Drama) [Getchu-36101]")
+        self.assertEqual((p.getchu, p.flags, p.tags, p.leftovers), ("36101", ["EN"], ["Drama"], []))
+        self.assertFalse(p.formatted)                                             # so the short form is offered
 
     def test_getchu_number_without_its_part_is_reported(self):
         short = NameLayout(("producer", "date", "title"))
@@ -181,7 +186,7 @@ class FlagTests(TempCase):
     def test_optional_parts_next_to_each_other(self):
         layout = NameLayout(("producer", "date", "length", "title", "getchu", "vndb"))
         self.assertTrue(layout.matches("[Key][040428] Clannad [VNDB-v4]"))
-        self.assertTrue(layout.matches("[Key][040428][L5] Clannad [Getchu-36101][VNDB-v4]"))
+        self.assertTrue(layout.matches("[Key][040428][L5] Clannad [G36101][VNDB-v4]"))
         self.assertFalse(layout.matches("[Key][040428][L5]Clannad [VNDB-v4]"))
 
     def test_only_lost_notes_are_reported(self):
@@ -371,6 +376,7 @@ class VndbTests(unittest.TestCase):
         self.assertGreater(found.candidates[0].score, 0.8)
         self.assertEqual(find("[990604][7777777][Key] Kanon").query, "Kanon")     # unknown to VNDB
         self.assertEqual(self.client.search("getchu 20167", parse_folder("x")).candidates[0].id, "v33")
+        self.assertEqual(self.client.search("G20167", parse_folder("x")).candidates[0].id, "v33")
         # The number beats the date in the name.
         self.assertEqual(self.client.releases(VNS[0], "040428", "502245")[0]["id"], "r3")
 
@@ -509,7 +515,7 @@ class ConversationTests(TempCase):
         self.folder("[080229][502245][Key] nobody finds this title")
         _, output = self.run_cli(["1", "y", "yes"])
         self.assertIn("Results for Getchu 502245", output)
-        self.assertEqual(self.names(), ["[Key][080229][L5] Clannad [Getchu-502245]"])
+        self.assertEqual(self.names(), ["[Key][080229][L5] Clannad [G502245]"])
 
     def test_outage_then_retry(self):
         self.folder("Kanon")

@@ -163,7 +163,7 @@ At the end you see the whole plan. **Only typing `yes` there renames anything.**
 | `{♫}` | A soundtrack was found in the folder name, release title or file names |
 | `{★}` | A fandisc was found in the file names, or the old name said `+ Fandisc` |
 | `(Romance)` | Your own tags. Kept if the folder already follows this format. |
-| `[Getchu-1125261]` | Product number, only if the old name had one |
+| `[G1125261]` | Product number, only if the old name had one |
 
 `18+`, `Uncensored`, `EN` and `MTL` are added automatically if the old name says so
 in brackets, for example `[English]` or `(uncensored)`.
@@ -190,9 +190,10 @@ number is the product number of the shop getchu.com. If VNDB knows it, the exact
 release is found without comparing titles. A bare number of 5 to 7 digits counts
 as a Getchu number only if the name also has a date in brackets.
 
-The number is kept at the end of the new name as `[Getchu-1125261]`. It is never
+The number is kept at the end of the new name as `[G1125261]`. It is never
 added to a folder that had none. Under *Options* you can move this part or leave it
-out. You can also search for `Getchu 1125261` yourself.
+out. You can also search for `G1125261` yourself. Version 2.4.0 wrote
+`[Getchu-1125261]`. Such folders are offered again, with the short form.
 
 The release date is that of the first official, complete release in the original
 language. If the old name contains the Getchu number or the date of another

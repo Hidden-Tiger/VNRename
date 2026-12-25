@@ -96,8 +96,9 @@ _FLAG_WORDS = {**_NOTES, OST: _OST, FANDISC: _FANDISC}
 # "[VNDB-v4]" is an optional part. Plain "[v4]" would look like a version number.
 _VN_ID = re.compile(r"\[VNDB-(v\d+)\]", re.IGNORECASE)
 # The product number of the shop getchu.com. Many old names have it as "[210625][1125261][SMEE]".
-# It gets a label, because a bare number means nothing later and can look like a date.
-_GETCHU = re.compile(r"\[Getchu-(\d+)\]", re.IGNORECASE)
+# The new name has it as "[G1125261]", because a bare number can look like a date.
+# Version 2.4.0 wrote "[Getchu-1125261]".
+_GETCHU = re.compile(r"\[(?:G|Getchu-)(\d{5,7})\]")
 
 
 # ------------------------------------------------------------------ layout
@@ -107,7 +108,7 @@ PART_KINDS = (*STANDARD_PARTS, "vndb")                   # the last one only if 
 _BRACKETED = ("producer", "date", "length", "vndb", "getchu")
 _PART_PATTERNS = {
     "producer": r"\[[^\[\]]+\]", "date": r"\[(?:\d{6}|Unknown)\]", "length": r"\[L\d\]",
-    "vndb": r"\[VNDB-v\d+\]", "getchu": r"\[Getchu-\d+\]", "title": r"\S.*?", "flags": r"\{[^{}]*\}", "tags": r"\([^()]*\)",
+    "vndb": r"\[VNDB-v\d+\]", "getchu": r"\[G\d{5,7}\]", "title": r"\S.*?", "flags": r"\{[^{}]*\}", "tags": r"\([^()]*\)",
 }
 
 
@@ -183,9 +184,10 @@ def split_list(text: str) -> list[str]:
 
 
 def parse_folder(name: str, layout: NameLayout = DEFAULT_LAYOUT) -> ParsedFolder:
-    formatted = layout.matches(name)
+    short = _GETCHU.sub(r"[G\1]", name)
+    formatted = layout.matches(name) and name == short
     old_gui = not formatted and bool(_OLD_GUI.match(name))
-    ours = formatted or old_gui
+    ours = formatted or old_gui or layout.matches(short)
     parsed = ParsedFolder(name=name, title="", formatted=formatted)
     if found := _VN_ID.search(name):
         parsed.vn_id = found[1].lower()
@@ -198,7 +200,8 @@ def parse_folder(name: str, layout: NameLayout = DEFAULT_LAYOUT) -> ParsedFolder
             compact = compact[2:]                      # 2004-04-28 -> 040428
         if not parsed.date and is_date(compact):
             parsed.date = compact
-        elif not segment or re.fullmatch(r"L\d|VNDB-v\d+|Getchu-\d+", segment, re.IGNORECASE) or segment.lower().startswith("unknown"):
+        elif not segment or re.fullmatch(r"L\d|VNDB-v\d+", segment, re.IGNORECASE) or _GETCHU.fullmatch(
+                f"[{segment}]") or segment.lower().startswith("unknown"):
             continue
         elif not parsed.producer and len(segment) >= 2 and not (
                 _NOT_A_PRODUCER.match(segment) or _is_note(segment)):
@@ -389,7 +392,7 @@ class NameParts:
             "date": f"[{self.date if is_date(self.date) else UNKNOWN_DATE}]",
             "length": f"[L{self.length}]" if self.length else "",
             "vndb": f"[VNDB-{self.vn_id}]" if self.vn_id else "",
-            "getchu": f"[Getchu-{self.getchu}]" if self.getchu else "",
+            "getchu": f"[G{self.getchu}]" if self.getchu else "",
             "title": title,
             "flags": f"{{{flags}}}" if flags else "",
             "tags": f"({tags})" if tags else "",

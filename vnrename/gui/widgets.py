@@ -319,7 +319,7 @@ class Notice(QFrame):
 
 PART_NAMES = {"producer": "Producer", "date": "Release date", "length": "Length",
               "title": "Title", "flags": "Flags", "tags": "Tags",
-              "getchu": "Getchu number, if the folder has one", "vndb": "VNDB ID, such as [VNDB-v4]"}
+              "getchu": "Getchu number, such as [G36101], if the folder has one", "vndb": "VNDB ID, such as [VNDB-v4]"}
 
 
 class LayoutEditor(QListWidget):

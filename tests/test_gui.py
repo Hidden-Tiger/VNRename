@@ -534,7 +534,7 @@ class UtilityTests(GuiCase):
 
     def test_getchu_number_is_used_and_kept(self):
         window = self.open("[080229][502245][Key] nobody finds this title")
-        self.assertEqual(self.wait_for_name(), "[Key][080229][L5] Clannad [Getchu-502245]")
+        self.assertEqual(self.wait_for_name(), "[Key][080229][L5] Clannad [G502245]")
         self.assertEqual(window.search_status.text(), "1 result for “Getchu 502245”")
         self.assertNotIn("Left out", window.warnings.text())
 

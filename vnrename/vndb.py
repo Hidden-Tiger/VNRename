@@ -294,7 +294,7 @@ class VndbClient:
         if vn_id:
             found = self._post("vn", {"filters": ["id", "=", vn_id[1].lower()], "fields": self._fields})
             return [Candidate(vn, 1.0) for vn in found]  # the user named it exactly
-        if number := re.fullmatch(r"getchu[\s-]*(\d+)", query.strip(), re.IGNORECASE):
+        if number := re.fullmatch(r"(?:getchu[\s-]*|g)(\d{5,7})", query.strip(), re.IGNORECASE):
             return self._search_getchu(number[1], parsed)
         found = self._post("vn", {
             "filters": ["search", "=", query], "fields": self._fields,
